@@ -902,3 +902,178 @@ export function analyzeStructure(
     tags,
   };
 }
+
+export interface ExpandedSingleBet {
+  front: number[];
+  back: number[];
+  label?: string;
+}
+
+function combinationsOf<T>(arr: T[], k: number, maxOut: number): T[][] {
+  const result: T[][] = [];
+  if (k === 0) return [[]];
+  if (k < 0 || k > arr.length) return [];
+  const curr: T[] = [];
+  function backtrack(start: number) {
+    if (result.length >= maxOut) return;
+    if (curr.length === k) {
+      result.push([...curr]);
+      return;
+    }
+    const need = k - curr.length;
+    for (let i = start; i <= arr.length - need; i++) {
+      curr.push(arr[i]);
+      backtrack(i + 1);
+      curr.pop();
+      if (result.length >= maxOut) return;
+    }
+  }
+  backtrack(0);
+  return result;
+}
+
+/**
+ * Expands any 复式 / 定位复式 / 组三复式 / 组六复式 / 胆拖 ticket into exact single-bet lines
+ * (capped at `maxLines` to keep UI instant even on large combos).
+ */
+export function expandTicketCombinations(
+  game: GameType,
+  params: {
+    front: number[];
+    back: number[];
+    danFront?: number[];
+    danBack?: number[];
+    positions?: number[][];
+    digitMode?: DigitPlayMode;
+    kl8Play?: number;
+  },
+  maxLines = 200
+): { lines: ExpandedSingleBet[]; totalBets: number; truncated: boolean } {
+  const cfg = GAME_CONFIGS[game];
+  const danF = Array.from(new Set(params.danFront ?? [])).sort((a, b) => a - b);
+  const danB = Array.from(new Set(params.danBack ?? [])).sort((a, b) => a - b);
+  const danFSet = new Set(danF);
+  const danBSet = new Set(danB);
+
+  // ---------------- DIGITS ----------------
+  if (cfg.category === 'digits') {
+    const mode: DigitPlayMode = game === 'pl5' ? 'direct' : params.digitMode ?? 'direct';
+
+    if (mode === 'direct') {
+      const positions =
+        params.positions && params.positions.length === cfg.frontPick
+          ? params.positions.map((s) => Array.from(new Set(s)).sort((a, b) => a - b))
+          : params.front.length === cfg.frontPick
+            ? params.front.map((d) => [d])
+            : [];
+      const totalBets = calcDigitsBetCount(game, 'direct', positions, []);
+      if (totalBets === 0) return { lines: [], totalBets: 0, truncated: false };
+
+      const lines: ExpandedSingleBet[] = [];
+      const curr: number[] = [];
+      function dfs(posIdx: number) {
+        if (lines.length >= maxLines) return;
+        if (posIdx === positions.length) {
+          lines.push({ front: [...curr], back: [], label: '直选单式' });
+          return;
+        }
+        for (const d of positions[posIdx]) {
+          curr.push(d);
+          dfs(posIdx + 1);
+          curr.pop();
+          if (lines.length >= maxLines) return;
+        }
+      }
+      dfs(0);
+      return { lines, totalBets, truncated: totalBets > lines.length };
+    }
+
+    const tuo = Array.from(new Set(params.front))
+      .filter((d) => !danFSet.has(d))
+      .sort((a, b) => a - b);
+    const totalBets = calcDigitsBetCount(game, mode, [], params.front, false, danF);
+    if (totalBets === 0) return { lines: [], totalBets: 0, truncated: false };
+
+    if (mode === 'group3') {
+      const lines: ExpandedSingleBet[] = [];
+      if (danF.length === 1) {
+        const d = danF[0];
+        for (const t of tuo) {
+          if (lines.length < maxLines) {
+            lines.push({ front: [d, d, t].sort((a, b) => a - b), back: [], label: '组选三' });
+          }
+          if (lines.length < maxLines) {
+            lines.push({ front: [d, t, t].sort((a, b) => a - b), back: [], label: '组选三' });
+          }
+        }
+      } else {
+        const uniq = Array.from(new Set(params.front)).sort((a, b) => a - b);
+        for (let i = 0; i < uniq.length; i++) {
+          for (let j = i + 1; j < uniq.length; j++) {
+            const a = uniq[i];
+            const b = uniq[j];
+            if (lines.length < maxLines) lines.push({ front: [a, a, b], back: [], label: '组选三' });
+            if (lines.length < maxLines) lines.push({ front: [a, b, b], back: [], label: '组选三' });
+          }
+        }
+      }
+      return { lines, totalBets, truncated: totalBets > lines.length };
+    }
+
+    // group6
+    const need = 3 - danF.length;
+    const pickedCombos = combinationsOf(tuo, need, maxLines);
+    const lines: ExpandedSingleBet[] = pickedCombos.map((c) => ({
+      front: [...danF, ...c].sort((a, b) => a - b),
+      back: [],
+      label: '组选六',
+    }));
+    return { lines, totalBets, truncated: totalBets > lines.length };
+  }
+
+  // ---------------- KENO (KL8) ----------------
+  if (cfg.category === 'keno') {
+    const play = Math.max(1, Math.min(10, params.kl8Play ?? 5));
+    const tuo = Array.from(new Set(params.front))
+      .filter((n) => n >= 1 && n <= 80 && !danFSet.has(n))
+      .sort((a, b) => a - b);
+    const totalBets = calcKl8BetCount(tuo.length, play, danF.length);
+    if (totalBets === 0) return { lines: [], totalBets: 0, truncated: false };
+
+    const need = play - danF.length;
+    const combos = combinationsOf(tuo, need, maxLines);
+    const lines: ExpandedSingleBet[] = combos.map((c) => ({
+      front: [...danF, ...c].sort((a, b) => a - b),
+      back: [],
+      label: `选${play}`,
+    }));
+    return { lines, totalBets, truncated: totalBets > lines.length };
+  }
+
+  // ---------------- LOTTO (SSQ / DLT) ----------------
+  const tuoF = Array.from(new Set(params.front))
+    .filter((n) => !danFSet.has(n))
+    .sort((a, b) => a - b);
+  const tuoB = Array.from(new Set(params.back))
+    .filter((n) => !danBSet.has(n))
+    .sort((a, b) => a - b);
+  const totalBets = calcBetCount(game, tuoF.length, tuoB.length, danF.length, danB.length);
+  if (totalBets === 0) return { lines: [], totalBets: 0, truncated: false };
+
+  const fCombos = combinationsOf(tuoF, cfg.frontPick - danF.length, maxLines);
+  const bCombos = combinationsOf(tuoB, cfg.backPick - danB.length, maxLines);
+  const lines: ExpandedSingleBet[] = [];
+  for (const fc of fCombos) {
+    for (const bc of bCombos) {
+      lines.push({
+        front: [...danF, ...fc].sort((a, b) => a - b),
+        back: [...danB, ...bc].sort((a, b) => a - b),
+        label: '单式',
+      });
+      if (lines.length >= maxLines) break;
+    }
+    if (lines.length >= maxLines) break;
+  }
+  return { lines, totalBets, truncated: totalBets > lines.length };
+}
+

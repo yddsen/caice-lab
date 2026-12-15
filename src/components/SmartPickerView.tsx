@@ -4,10 +4,13 @@ import {
   BookmarkPlus,
   BookOpenCheck,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Dices,
   HeartHandshake,
   History,
+  Layers,
   Lock,
   RefreshCw,
   RotateCcw,
@@ -15,9 +18,17 @@ import {
   Sparkles,
   Wand2,
 } from 'lucide-react';
-import { formatCurrency, GAME_CONFIGS, pad2 } from '../lib/games';
+import { formatBallNumber, formatCurrency, GAME_CONFIGS, pad2 } from '../lib/games';
 import type { PurchaseMethodTag } from '../lib/journal';
-import { analyzeStructure, checkTicketAgainstDraw } from '../lib/math';
+import {
+  analyzeStructure,
+  calcBetCount,
+  calcDigitsBetCount,
+  calcKl8BetCount,
+  checkTicketAgainstDraw,
+  expandTicketCombinations,
+  type ExpandedSingleBet,
+} from '../lib/math';
 import {
   getMoodPresetsForGame,
   type MoodPresetDefinition,
@@ -86,12 +97,7 @@ interface SmartPickerViewProps {
 type BoardMode = 'pick' | 'lock' | 'exclude';
 type BallBadgeMode = 'omission' | 'freq' | 'none';
 type BetStyle = 'normal' | 'dantuo';
-
-interface ScaleOption {
-  id: string;
-  label: string;
-  apply: () => Partial<GenerateOptions>;
-}
+type DirectGenSubMode = 'positional' | 'box';
 
 const KL8_PLAY_TOP_PRIZE: Record<number, string> = {
   1: '¥4.5',
@@ -105,6 +111,62 @@ const KL8_PLAY_TOP_PRIZE: Record<number, string> = {
   9: '¥25万',
   10: '最高500万',
 };
+
+/** Compact, clean +/- stepper control for custom Dan/Tuo/Combo counts */
+function CountStepper({
+  label,
+  value,
+  min,
+  max,
+  unit = '码',
+  accent = 'dark',
+  onChange,
+}: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  unit?: string;
+  accent?: 'dark' | 'red' | 'blue' | 'amber';
+  onChange: (next: number) => void;
+}) {
+  const valColor =
+    accent === 'red'
+      ? 'text-[#D92D20]'
+      : accent === 'blue'
+        ? 'text-[#1D5FD6]'
+        : accent === 'amber'
+          ? 'text-amber-700'
+          : 'text-[#14171F]';
+
+  return (
+    <div className="inline-flex items-center gap-1.5 rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-1.5">
+      <span className="text-[11px] font-semibold text-[#5A6270] whitespace-nowrap">{label}</span>
+      <button
+        type="button"
+        disabled={value <= min}
+        onClick={() => onChange(Math.max(min, value - 1))}
+        className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#DCD9CE] bg-white font-num text-sm font-bold text-[#14171F] hover:border-[#14171F] disabled:opacity-35 cursor-pointer"
+        aria-label={`减少${label}`}
+      >
+        −
+      </button>
+      <span className={`min-w-[34px] text-center font-num text-xs font-bold ${valColor}`}>
+        {value}
+        {unit}
+      </span>
+      <button
+        type="button"
+        disabled={value >= max}
+        onClick={() => onChange(Math.min(max, value + 1))}
+        className="flex h-6 w-6 items-center justify-center rounded-lg border border-[#DCD9CE] bg-white font-num text-sm font-bold text-[#14171F] hover:border-[#14171F] disabled:opacity-35 cursor-pointer"
+        aria-label={`增加${label}`}
+      >
+        +
+      </button>
+    </div>
+  );
+}
 
 export function SmartPickerView({
   game,
@@ -125,11 +187,14 @@ export function SmartPickerView({
   const [moodTickets, setMoodTickets] = useState<MoodPresetTicket[]>([]);
   const [moodToast, setMoodToast] = useState<string | null>(null);
 
+  // Core play/bet mode controls
+  const [digitMode, setDigitMode] = useState<DigitPlayMode>('direct');
   const [betStyle, setBetStyle] = useState<BetStyle>('normal');
   const [boardMode, setBoardMode] = useState<BoardMode>('pick');
   const [badgeMode, setBadgeMode] = useState<BallBadgeMode>('omission');
+  const [kl8Play, setKl8Play] = useState<number>(5);
 
-  // Lotto / Keno / Group-Digits selections (in dantuo mode, selected* = 拖码, dan* = 胆码)
+  // Manual board selections (in dantuo mode, selected* = 拖码, dan* = 胆码)
   const [selectedFront, setSelectedFront] = useState<number[]>([]);
   const [selectedBack, setSelectedBack] = useState<number[]>([]);
   const [danFront, setDanFront] = useState<number[]>([]);
@@ -139,8 +204,6 @@ export function SmartPickerView({
   const [lockedBack, setLockedBack] = useState<number[]>([]);
   const [excludedBack, setExcludedBack] = useState<number[]>([]);
 
-  // Digits-specific state
-  const [digitMode, setDigitMode] = useState<DigitPlayMode>('direct');
   const [selectedPositions, setSelectedPositions] = useState<number[][]>(() =>
     Array.from({ length: cfg.frontPick }, () => [])
   );
@@ -151,12 +214,35 @@ export function SmartPickerView({
     Array.from({ length: cfg.frontPick }, () => [])
   );
 
-  // KL8 play (选1..选10)
-  const [kl8Play, setKl8Play] = useState<number>(5);
+  // ---- FULLY CUSTOMIZABLE GENERATOR COUNTS (No rigid preset dropdown!) ----
+  const [directSubMode, setDirectSubMode] = useState<DirectGenSubMode>('positional');
+  const [customPosCounts, setCustomPosCounts] = useState<number[]>(() =>
+    Array.from({ length: cfg.frontPick }, () => 1)
+  );
+  const [customBoxCount, setCustomBoxCount] = useState<number>(4); // e.g. 4码直选复式
+  const [customFrontCount, setCustomFrontCount] = useState<number>(() =>
+    isKeno ? 5 : isDigits ? 4 : cfg.frontPick
+  );
+  const [customBackCount, setCustomBackCount] = useState<number>(cfg.backPick);
+  const [customDanFrontCount, setCustomDanFrontCount] = useState<number>(() =>
+    isDigits ? 1 : 2
+  );
+  const [customTuoFrontCount, setCustomTuoFrontCount] = useState<number>(() =>
+    isDigits ? 4 : isKeno ? 5 : cfg.frontPick
+  );
+  const [customDanBackCount, setCustomDanBackCount] = useState<number>(0);
+  const [customTuoBackCount, setCustomTuoBackCount] = useState<number>(2);
 
   const [strategy, setStrategy] = useState<PickerStrategy>('structured');
   const [batchCount, setBatchCount] = useState<number>(5);
   const [generated, setGenerated] = useState<GeneratedTicket[]>([]);
+  const [expandedBoard, setExpandedBoard] = useState<{
+    title: string;
+    lines: ExpandedSingleBet[];
+    totalBets: number;
+    truncated: boolean;
+  } | null>(null);
+  const [expandedRowIdx, setExpandedRowIdx] = useState<number | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [savedToast, setSavedToast] = useState<string | null>(null);
 
@@ -167,160 +253,117 @@ export function SmartPickerView({
     (isDigits && game !== 'pl5' && effectiveDigitMode !== 'direct');
   const isDanTuo = supportsDanTuo && betStyle === 'dantuo';
 
-  // Build tailored generation scale options for the active game / mode / style
-  const scaleOptions = useMemo<ScaleOption[]>(() => {
-    if (isDigits) {
-      if (game === 'pl5') {
-        return [
-          { id: 'pl5-1', label: '标准 5位直选（1注 ¥2）', apply: () => ({ positionCounts: [1, 1, 1, 1, 1] }) },
-          { id: 'pl5-22111', label: '定位复式 2×2×1×1×1（4注 ¥8）', apply: () => ({ positionCounts: [2, 2, 1, 1, 1] }) },
-          { id: 'pl5-22211', label: '定位复式 2×2×2×1×1（8注 ¥16）', apply: () => ({ positionCounts: [2, 2, 2, 1, 1] }) },
-          { id: 'pl5-22222', label: '全定位复式 2×2×2×2×2（32注 ¥64）', apply: () => ({ positionCounts: [2, 2, 2, 2, 2] }) },
-          { id: 'pl5-box3', label: '3码直选全复式 3⁵（243注 ¥486）', apply: () => ({ directBoxCount: 3 }) },
-        ];
-      }
-      if (effectiveDigitMode === 'direct') {
-        return [
-          { id: 'd3-111', label: '标准直选 1×1×1（1注 ¥2）', apply: () => ({ positionCounts: [1, 1, 1] }) },
-          { id: 'd3-222', label: '定位复式 2×2×2（8注 ¥16）', apply: () => ({ positionCounts: [2, 2, 2] }) },
-          { id: 'd3-333', label: '定位复式 3×3×3（27注 ¥54）', apply: () => ({ positionCounts: [3, 3, 3] }) },
-          { id: 'd3-box4', label: '4码直选复式 4³（64注 ¥128）', apply: () => ({ directBoxCount: 4 }) },
-          { id: 'd3-box5', label: '5码直选复式 5³（125注 ¥250）', apply: () => ({ directBoxCount: 5 }) },
-          { id: 'd3-box6', label: '6码直选复式 6³（216注 ¥432）', apply: () => ({ directBoxCount: 6 }) },
-        ];
-      }
-      if (effectiveDigitMode === 'group6') {
-        if (isDanTuo) {
-          return [
-            { id: 'g6-dt-1-3', label: '组六胆拖 1胆+3拖（3注 ¥6）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 3 }) },
-            { id: 'g6-dt-1-4', label: '组六胆拖 1胆+4拖（6注 ¥12）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 4 }) },
-            { id: 'g6-dt-1-5', label: '组六胆拖 1胆+5拖（10注 ¥20）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 5 }) },
-            { id: 'g6-dt-2-3', label: '组六胆拖 2胆+3拖（3注 ¥6）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 3 }) },
-            { id: 'g6-dt-2-4', label: '组六胆拖 2胆+4拖（4注 ¥8）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 4 }) },
-            { id: 'g6-dt-2-5', label: '组六胆拖 2胆+5拖（5注 ¥10）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 5 }) },
-          ];
-        }
-        return [
-          { id: 'g6-3', label: '标准 3码组六（1注 ¥2）', apply: () => ({ frontCount: 3 }) },
-          { id: 'g6-4', label: '4码组六复式（4注 ¥8）', apply: () => ({ frontCount: 4 }) },
-          { id: 'g6-5', label: '5码组六复式（10注 ¥20）', apply: () => ({ frontCount: 5 }) },
-          { id: 'g6-6', label: '6码组六复式（20注 ¥40）', apply: () => ({ frontCount: 6 }) },
-          { id: 'g6-7', label: '7码组六复式（35注 ¥70）', apply: () => ({ frontCount: 7 }) },
-        ];
-      }
-      // group3
-      if (isDanTuo) {
-        return [
-          { id: 'g3-dt-1-2', label: '组三胆拖 1胆+2拖（4注 ¥8）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 2 }) },
-          { id: 'g3-dt-1-3', label: '组三胆拖 1胆+3拖（6注 ¥12）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 3 }) },
-          { id: 'g3-dt-1-4', label: '组三胆拖 1胆+4拖（8注 ¥16）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 4 }) },
-          { id: 'g3-dt-1-5', label: '组三胆拖 1胆+5拖（10注 ¥20）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 5 }) },
-        ];
-      }
-      return [
-        { id: 'g3-2', label: '2码组三复式（2注 ¥4）', apply: () => ({ frontCount: 2 }) },
-        { id: 'g3-3', label: '3码组三复式（6注 ¥12）', apply: () => ({ frontCount: 3 }) },
-        { id: 'g3-4', label: '4码组三复式（12注 ¥24）', apply: () => ({ frontCount: 4 }) },
-        { id: 'g3-5', label: '5码组三复式（20注 ¥40）', apply: () => ({ frontCount: 5 }) },
-        { id: 'g3-6', label: '6码组三复式（30注 ¥60）', apply: () => ({ frontCount: 6 }) },
-      ];
-    }
-
-    if (isKeno) {
-      if (isDanTuo && kl8Play >= 2) {
-        const opts: ScaleOption[] = [
-          {
-            id: `kl8-dt-1-${kl8Play}`,
-            label: `选${kl8Play}胆拖 1胆+${kl8Play}拖`,
-            apply: () => ({ danFrontCount: 1, tuoFrontCount: kl8Play }),
-          },
-          {
-            id: `kl8-dt-1-${kl8Play + 1}`,
-            label: `选${kl8Play}胆拖 1胆+${kl8Play + 1}拖`,
-            apply: () => ({ danFrontCount: 1, tuoFrontCount: kl8Play + 1 }),
-          },
-        ];
-        if (kl8Play >= 3) {
-          opts.push({
-            id: `kl8-dt-2-${kl8Play - 1}`,
-            label: `选${kl8Play}胆拖 2胆+${kl8Play - 1}拖`,
-            apply: () => ({ danFrontCount: 2, tuoFrontCount: kl8Play - 1 }),
-          });
-          opts.push({
-            id: `kl8-dt-2-${kl8Play}`,
-            label: `选${kl8Play}胆拖 2胆+${kl8Play}拖`,
-            apply: () => ({ danFrontCount: 2, tuoFrontCount: kl8Play }),
-          });
-        }
-        return opts;
-      }
-      const opts: ScaleOption[] = [
-        { id: `kl8-${kl8Play}`, label: `标准 ${kl8Play}码（1注 ¥2）`, apply: () => ({ frontCount: kl8Play }) },
-      ];
-      for (const add of [1, 2, 3, 4]) {
-        if (kl8Play + add <= 14) {
-          opts.push({
-            id: `kl8-${kl8Play + add}`,
-            label: `复式 ${kl8Play + add}码`,
-            apply: () => ({ frontCount: kl8Play + add }),
-          });
-        }
-      }
-      return opts;
-    }
-
-    // Lotto (SSQ / DLT)
-    if (game === 'ssq') {
-      if (isDanTuo) {
-        return [
-          { id: 'ssq-dt-1-6', label: '红1胆+6拖+1蓝（6注 ¥12）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 6, backCount: 1 }) },
-          { id: 'ssq-dt-2-5', label: '红2胆+5拖+1蓝（5注 ¥10）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 5, backCount: 1 }) },
-          { id: 'ssq-dt-2-6', label: '红2胆+6拖+1蓝（15注 ¥30）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 6, backCount: 1 }) },
-          { id: 'ssq-dt-3-5', label: '红3胆+5拖+1蓝（10注 ¥20）', apply: () => ({ danFrontCount: 3, tuoFrontCount: 5, backCount: 1 }) },
-          { id: 'ssq-dt-3-6', label: '红3胆+6拖+1蓝（20注 ¥40）', apply: () => ({ danFrontCount: 3, tuoFrontCount: 6, backCount: 1 }) },
-          { id: 'ssq-dt-2-6-b2', label: '红2胆+6拖+2蓝（30注 ¥60）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 6, backCount: 2 }) },
-        ];
-      }
-      return [
-        { id: 'ssq-6-1', label: '标准 6+1（1注 ¥2）', apply: () => ({ frontCount: 6, backCount: 1 }) },
-        { id: 'ssq-7-1', label: '复式 7+1（7注 ¥14）', apply: () => ({ frontCount: 7, backCount: 1 }) },
-        { id: 'ssq-8-1', label: '复式 8+1（28注 ¥56）', apply: () => ({ frontCount: 8, backCount: 1 }) },
-        { id: 'ssq-9-1', label: '复式 9+1（84注 ¥168）', apply: () => ({ frontCount: 9, backCount: 1 }) },
-        { id: 'ssq-7-2', label: '复式 7+2（14注 ¥28）', apply: () => ({ frontCount: 7, backCount: 2 }) },
-        { id: 'ssq-8-2', label: '复式 8+2（56注 ¥112）', apply: () => ({ frontCount: 8, backCount: 2 }) },
-      ];
-    }
-
-    // DLT
-    if (isDanTuo) {
-      return [
-        { id: 'dlt-dt-1-5', label: '前1胆+5拖+2后（5注 ¥10）', apply: () => ({ danFrontCount: 1, tuoFrontCount: 5, backCount: 2 }) },
-        { id: 'dlt-dt-2-4', label: '前2胆+4拖+2后（4注 ¥8）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 4, backCount: 2 }) },
-        { id: 'dlt-dt-2-5', label: '前2胆+5拖+2后（10注 ¥20）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 5, backCount: 2 }) },
-        { id: 'dlt-dt-3-4', label: '前3胆+4拖+2后（6注 ¥12）', apply: () => ({ danFrontCount: 3, tuoFrontCount: 4, backCount: 2 }) },
-        { id: 'dlt-dt-2-5-bd1', label: '前2胆+5拖 · 后1胆+2拖（20注 ¥40）', apply: () => ({ danFrontCount: 2, tuoFrontCount: 5, danBackCount: 1, tuoBackCount: 2 }) },
-      ];
-    }
-    return [
-      { id: 'dlt-5-2', label: '标准 5+2（1注 ¥2）', apply: () => ({ frontCount: 5, backCount: 2 }) },
-      { id: 'dlt-6-2', label: '复式 6+2（6注 ¥12）', apply: () => ({ frontCount: 6, backCount: 2 }) },
-      { id: 'dlt-7-2', label: '复式 7+2（21注 ¥42）', apply: () => ({ frontCount: 7, backCount: 2 }) },
-      { id: 'dlt-8-2', label: '复式 8+2（56注 ¥112）', apply: () => ({ frontCount: 8, backCount: 2 }) },
-      { id: 'dlt-6-3', label: '复式 6+3（18注 ¥36）', apply: () => ({ frontCount: 6, backCount: 3 }) },
-      { id: 'dlt-7-3', label: '复式 7+3（63注 ¥126）', apply: () => ({ frontCount: 7, backCount: 3 }) },
-    ];
-  }, [game, isDigits, isKeno, effectiveDigitMode, isDanTuo, kl8Play]);
-
-  const [selectedScaleId, setSelectedScaleId] = useState<string>(scaleOptions[0]?.id ?? '');
-
+  // Keep custom counts valid whenever play mode or kl8Play changes
   useEffect(() => {
-    if (!scaleOptions.some((o) => o.id === selectedScaleId)) {
-      setSelectedScaleId(scaleOptions[0]?.id ?? '');
+    if (isDigits) {
+      if (effectiveDigitMode === 'group6') {
+        setCustomFrontCount((v) => Math.max(3, Math.min(10, v < 3 ? 4 : v)));
+        setCustomDanFrontCount((v) => Math.max(1, Math.min(2, v)));
+        setCustomTuoFrontCount((v) => Math.max(2, Math.min(8, v)));
+      } else if (effectiveDigitMode === 'group3') {
+        setCustomFrontCount((v) => Math.max(2, Math.min(10, v < 2 ? 4 : v)));
+        setCustomDanFrontCount(1);
+        setCustomTuoFrontCount((v) => Math.max(2, Math.min(9, v)));
+      }
+    } else if (isKeno) {
+      setCustomFrontCount((v) => Math.max(kl8Play, Math.min(16, v)));
+      setCustomDanFrontCount((v) => Math.max(1, Math.min(Math.max(1, kl8Play - 1), v)));
+      setCustomTuoFrontCount((v) => Math.max(2, Math.min(15, Math.max(kl8Play, v))));
     }
-  }, [scaleOptions, selectedScaleId]);
+  }, [isDigits, isKeno, effectiveDigitMode, kl8Play]);
 
-  const activeScale =
-    scaleOptions.find((o) => o.id === selectedScaleId) ?? scaleOptions[0];
+  // Ensure dan + tuo always meets minimum valid rule
+  const minTuoFront = isDigits
+    ? effectiveDigitMode === 'group3'
+      ? 2
+      : Math.max(2, 4 - customDanFrontCount)
+    : isKeno
+      ? Math.max(2, kl8Play + 1 - customDanFrontCount)
+      : Math.max(2, cfg.frontPick + 1 - customDanFrontCount);
+
+  const effectiveTuoFrontCount = Math.max(minTuoFront, customTuoFrontCount);
+
+  // Live bet count & cost preview for the custom generator parameters!
+  const customGenSummary = useMemo(() => {
+    let bets = 0;
+    let label = '';
+    if (isDigits) {
+      if (effectiveDigitMode === 'direct') {
+        if (directSubMode === 'box' && game !== 'pl5') {
+          bets = customBoxCount ** 3;
+          label = `${customBoxCount}码直选复式`;
+        } else {
+          bets = customPosCounts.reduce((acc, c) => acc * c, 1);
+          label =
+            bets === 1
+              ? `标准${cfg.frontPick}位直选`
+              : `定位复式 ${customPosCounts.join('×')}`;
+        }
+      } else if (isDanTuo) {
+        bets = calcDigitsBetCount(
+          game,
+          effectiveDigitMode,
+          [],
+          Array.from({ length: effectiveTuoFrontCount }, (_, i) => i + customDanFrontCount),
+          false,
+          Array.from({ length: customDanFrontCount }, (_, i) => i)
+        );
+        label = `${effectiveDigitMode === 'group6' ? '组六' : '组三'}胆拖 ${customDanFrontCount}胆+${effectiveTuoFrontCount}拖`;
+      } else {
+        bets = calcDigitsBetCount(
+          game,
+          effectiveDigitMode,
+          [],
+          Array.from({ length: customFrontCount }, (_, i) => i)
+        );
+        label = `${customFrontCount}码${effectiveDigitMode === 'group6' ? '组六' : '组三'}复式`;
+      }
+    } else if (isKeno) {
+      if (isDanTuo) {
+        bets = calcKl8BetCount(effectiveTuoFrontCount, kl8Play, customDanFrontCount);
+        label = `选${kl8Play}胆拖 ${customDanFrontCount}胆+${effectiveTuoFrontCount}拖`;
+      } else {
+        bets = calcKl8BetCount(customFrontCount, kl8Play, 0);
+        label =
+          customFrontCount > kl8Play
+            ? `选${kl8Play}复式（${customFrontCount}码）`
+            : `选${kl8Play}单式`;
+      }
+    } else {
+      if (isDanTuo) {
+        const dB = game === 'dlt' ? customDanBackCount : 0;
+        const tB = dB > 0 ? Math.max(2, customTuoBackCount) : customBackCount;
+        bets = calcBetCount(game, effectiveTuoFrontCount, tB, customDanFrontCount, dB);
+        label = `${cfg.frontLabel}${customDanFrontCount}胆+${effectiveTuoFrontCount}拖 · ${cfg.backLabel}${
+          dB > 0 ? `${dB}胆+${tB}拖` : `${tB}码`
+        }`;
+      } else {
+        bets = calcBetCount(game, customFrontCount, customBackCount);
+        label =
+          bets === 1
+            ? `标准 ${customFrontCount}+${customBackCount}`
+            : `复式 ${customFrontCount}+${customBackCount}`;
+      }
+    }
+    return { bets, cost: bets * cfg.basePrice, label };
+  }, [
+    game,
+    cfg,
+    isDigits,
+    isKeno,
+    effectiveDigitMode,
+    directSubMode,
+    customPosCounts,
+    customBoxCount,
+    isDanTuo,
+    customDanFrontCount,
+    effectiveTuoFrontCount,
+    customFrontCount,
+    customBackCount,
+    customDanBackCount,
+    customTuoBackCount,
+    kl8Play,
+  ]);
 
   const stats50 = useMemo(() => computeStatsSummary(game, draws, 50), [game, draws]);
   const frontStatMap = useMemo(
@@ -409,9 +452,9 @@ export function SmartPickerView({
       : cfg.frontPick - 1;
 
   const toggleFront = (num: number) => {
+    setExpandedBoard(null);
     if (isDanTuo) {
       if (boardMode === 'lock') {
-        // Picking actual 胆码
         setSelectedFront((prev) => prev.filter((x) => x !== num));
         setExcludedFront((prev) => prev.filter((x) => x !== num));
         setDanFront((prev) =>
@@ -430,7 +473,6 @@ export function SmartPickerView({
             : [...prev, num].sort((a, b) => a - b)
         );
       } else {
-        // Picking actual 拖码
         setDanFront((prev) => prev.filter((x) => x !== num));
         setExcludedFront((prev) => prev.filter((x) => x !== num));
         const maxTuo = isKeno ? 16 : isDigits ? 9 : 18;
@@ -474,6 +516,7 @@ export function SmartPickerView({
   };
 
   const toggleBack = (num: number) => {
+    setExpandedBoard(null);
     if (isDanTuo && game === 'dlt') {
       if (boardMode === 'lock') {
         setSelectedBack((prev) => prev.filter((x) => x !== num));
@@ -527,6 +570,7 @@ export function SmartPickerView({
   };
 
   const togglePositionDigit = (posIdx: number, digit: number) => {
+    setExpandedBoard(null);
     if (boardMode === 'pick') {
       setSelectedPositions((prev) =>
         prev.map((slot, i) =>
@@ -560,9 +604,8 @@ export function SmartPickerView({
     }
   };
 
-  const buildGenBaseOptions = (count: number): GenerateOptions => {
-    const scalePatch = activeScale ? activeScale.apply() : {};
-    return {
+  const buildCustomGenerateOptions = (count: number): GenerateOptions => {
+    const base: GenerateOptions = {
       strategy,
       count,
       lockedFront: isDanTuo ? danFront : lockedFront,
@@ -573,12 +616,58 @@ export function SmartPickerView({
       lockedPositions,
       excludedPositions,
       kl8Play,
-      ...scalePatch,
+    };
+
+    if (isDigits) {
+      if (effectiveDigitMode === 'direct') {
+        if (directSubMode === 'box' && game !== 'pl5') {
+          return { ...base, directBoxCount: customBoxCount };
+        }
+        return { ...base, positionCounts: customPosCounts };
+      }
+      if (isDanTuo) {
+        return {
+          ...base,
+          danFrontCount: customDanFrontCount,
+          tuoFrontCount: effectiveTuoFrontCount,
+        };
+      }
+      return { ...base, frontCount: customFrontCount };
+    }
+
+    if (isKeno) {
+      if (isDanTuo) {
+        return {
+          ...base,
+          danFrontCount: customDanFrontCount,
+          tuoFrontCount: effectiveTuoFrontCount,
+        };
+      }
+      return { ...base, frontCount: customFrontCount };
+    }
+
+    // Lotto
+    if (isDanTuo) {
+      const dB = game === 'dlt' ? customDanBackCount : 0;
+      return {
+        ...base,
+        danFrontCount: customDanFrontCount,
+        tuoFrontCount: effectiveTuoFrontCount,
+        danBackCount: dB,
+        tuoBackCount: dB > 0 ? Math.max(2, customTuoBackCount) : undefined,
+        backCount: dB === 0 ? customBackCount : undefined,
+      };
+    }
+    return {
+      ...base,
+      frontCount: customFrontCount,
+      backCount: customBackCount,
     };
   };
 
   const fillOneRandom = () => {
-    const res = generateTickets(game, draws, buildGenBaseOptions(1));
+    setExpandedBoard(null);
+    const res = generateTickets(game, draws, buildCustomGenerateOptions(1));
     if (res[0]) {
       if (isDigits && effectiveDigitMode === 'direct') {
         setSelectedPositions(res[0].positions ?? res[0].front.map((d) => [d]));
@@ -594,8 +683,44 @@ export function SmartPickerView({
   };
 
   const handleBatchGenerate = () => {
-    const res = generateTickets(game, draws, buildGenBaseOptions(batchCount));
+    setExpandedRowIdx(null);
+    const res = generateTickets(game, draws, buildCustomGenerateOptions(batchCount));
     setGenerated(res);
+  };
+
+  const currentBoardTicketPayload = () => {
+    const frontToSave =
+      isDigits && effectiveDigitMode === 'direct'
+        ? selectedPositions.map((p) => p[0])
+        : selectedFront;
+    return {
+      front: frontToSave,
+      back: selectedBack,
+      danFront: activeDanF.length > 0 ? activeDanF : undefined,
+      danBack: activeDanB.length > 0 ? activeDanB : undefined,
+      positions: isDigits && effectiveDigitMode === 'direct' ? selectedPositions : undefined,
+      digitMode: isDigits ? effectiveDigitMode : undefined,
+      kl8Play: isKeno ? kl8Play : undefined,
+    };
+  };
+
+  const handleExpandBoardTickets = () => {
+    const payload = currentBoardTicketPayload();
+    const res = expandTicketCombinations(game, payload, 200);
+    setExpandedBoard({
+      title: `${cfg.shortName} · ${
+        isDanTuo
+          ? '胆拖展开'
+          : isDigits
+            ? effectiveDigitMode === 'direct'
+              ? '直选定位展开'
+              : effectiveDigitMode === 'group3'
+                ? '组选三展开'
+                : '组选六展开'
+            : '复式展开'
+      }`,
+      ...res,
+    });
   };
 
   const triggerCopy = (text: string, key: string) => {
@@ -628,22 +753,6 @@ export function SmartPickerView({
 
   const moodTotalCost = moodTickets.reduce((acc, t) => acc + t.cost, 0);
   const moodTotalBets = moodTickets.reduce((acc, t) => acc + t.betCount, 0);
-
-  const currentBoardTicketPayload = () => {
-    const frontToSave =
-      isDigits && effectiveDigitMode === 'direct'
-        ? selectedPositions.map((p) => p[0])
-        : selectedFront;
-    return {
-      front: frontToSave,
-      back: selectedBack,
-      danFront: activeDanF.length > 0 ? activeDanF : undefined,
-      danBack: activeDanB.length > 0 ? activeDanB : undefined,
-      positions: isDigits && effectiveDigitMode === 'direct' ? selectedPositions : undefined,
-      digitMode: isDigits ? effectiveDigitMode : undefined,
-      kl8Play: isKeno ? kl8Play : undefined,
-    };
-  };
 
   return (
     <div className="space-y-6">
@@ -856,23 +965,23 @@ export function SmartPickerView({
         )}
       </section>
 
-      {/* Main 2-column grid */}
+      {/* Main 2-column grid: Self-Pick Board (with Direct Expansion!) + Inspector */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left 8 cols: Interactive Board */}
         <div className="xl:col-span-8 rounded-2xl border border-[#E6E4DD] bg-white p-5 sm:p-6 shadow-[0_1px_2px_rgba(20,23,31,0.04)]">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-[#EFECE5]">
             <div>
               <h2 className="text-base font-bold text-[#14171F]">
-                {cfg.shortName} · 专业选号盘（支持单式 / 复式 / 定位 / 胆拖）
+                {cfg.shortName} · 自选盘面（自己挑好胆拖 / 复式 / 定位，直接展开生成全部号码）
               </h2>
               <p className="mt-0.5 text-xs text-[#646C7B]">
                 {isDanTuo
-                  ? '当前为【胆拖投注】：先点「选胆码」锁定必出号码，再点「选拖码」补充拖码，系统实时算准胆拖注数。'
+                  ? '先点「选胆码」挑出你要的几个胆，再点「选拖码」挑出几个拖，右侧可直接展开生成全部单式组合！'
                   : isDigits
                     ? game === 'pl5'
-                      ? '按万/千/百/十/个位可多选组成任意定位复式，或在下方直接按规模一键生成定位复式。'
-                      : '自由切换直选定位复式、组六复式/胆拖、组三复式/胆拖；下方支持一键生成 4码/5码/6码复式！'
-                    : '支持手动单式/复式，或切换「胆拖投注」精确省注；亦可用「定胆/杀号」约束下方智能批量生成。'}
+                      ? '在万/千/百/十/个位上亲手点选多码组成定位复式，右侧可直接展开全部单式号码。'
+                      : '先选好「直选定位 / 组选六 / 组选三」，亲手挑好复式码数或胆拖号码，右侧一键展开生成全部组合！'
+                    : '亲手选好复式或切换「胆拖投注」挑好胆码+拖码，右侧一键展开全部单式组合并支持回测与记账。'}
               </p>
             </div>
 
@@ -880,16 +989,8 @@ export function SmartPickerView({
               <div className="inline-flex rounded-xl bg-[#F4F3EE] p-1 border border-[#E6E4DD]">
                 {(
                   [
-                    {
-                      id: 'pick',
-                      label: isDanTuo ? '选拖码' : '选号',
-                      icon: Sparkles,
-                    },
-                    {
-                      id: 'lock',
-                      label: isDanTuo ? '选胆码' : '定胆约束',
-                      icon: Lock,
-                    },
+                    { id: 'pick', label: isDanTuo ? '选拖码' : '选号', icon: Sparkles },
+                    { id: 'lock', label: isDanTuo ? '选胆码' : '定胆约束', icon: Lock },
                     { id: 'exclude', label: '杀号', icon: ShieldBan },
                   ] as const
                 ).map(({ id, label, icon: Icon }) => (
@@ -924,7 +1025,6 @@ export function SmartPickerView({
 
           {/* Play-Mode & Bet-Style Switch Strip */}
           <div className="mt-4 flex flex-wrap items-center justify-between gap-2.5">
-            {/* Digits 3D/PL3 Mode Switch */}
             {isDigits && game !== 'pl5' && (
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="text-xs font-semibold text-[#5A6270]">玩法：</span>
@@ -948,6 +1048,7 @@ export function SmartPickerView({
                         setDigitMode(m.id);
                         setBetStyle(m.style);
                         setGenerated([]);
+                        setExpandedBoard(null);
                         if (m.style === 'dantuo') setBoardMode('lock');
                         else if (boardMode === 'lock') setBoardMode('pick');
                       }}
@@ -964,7 +1065,6 @@ export function SmartPickerView({
               </div>
             )}
 
-            {/* Lotto & KL8 Normal vs Dan-Tuo Toggle */}
             {(isLotto || (isKeno && kl8Play >= 2)) && (
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-xs font-semibold text-[#5A6270]">投注方式：</span>
@@ -975,6 +1075,7 @@ export function SmartPickerView({
                       setBetStyle('normal');
                       setBoardMode('pick');
                       setGenerated([]);
+                      setExpandedBoard(null);
                     }}
                     className={`rounded-lg px-3 py-1 text-xs font-semibold cursor-pointer ${
                       betStyle === 'normal'
@@ -990,6 +1091,7 @@ export function SmartPickerView({
                       setBetStyle('dantuo');
                       setBoardMode('lock');
                       setGenerated([]);
+                      setExpandedBoard(null);
                     }}
                     className={`rounded-lg px-3 py-1 text-xs font-semibold cursor-pointer ${
                       betStyle === 'dantuo'
@@ -997,14 +1099,14 @@ export function SmartPickerView({
                         : 'text-[#5A6270]'
                     }`}
                   >
-                    胆拖投注（省注精投）
+                    胆拖投注（自选胆+拖）
                   </button>
                 </div>
               </div>
             )}
           </div>
 
-          {/* KL8 Play Selector (选一 ~ 选十) */}
+          {/* KL8 Play Selector */}
           {isKeno && (
             <div className="mt-4 space-y-2">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1025,6 +1127,7 @@ export function SmartPickerView({
                       setKl8Play(p);
                       if (p === 1) setBetStyle('normal');
                       setGenerated([]);
+                      setExpandedBoard(null);
                     }}
                     className={`rounded-xl py-1.5 text-xs font-semibold border transition cursor-pointer ${
                       kl8Play === p
@@ -1086,11 +1189,12 @@ export function SmartPickerView({
                           <button
                             key={btn.lbl}
                             type="button"
-                            onClick={() =>
+                            onClick={() => {
+                              setExpandedBoard(null);
                               setSelectedPositions((prev) =>
                                 prev.map((s, i) => (i === posIdx ? btn.vals : s))
-                              )
-                            }
+                              );
+                            }}
                             className="text-[#666E7D] hover:text-[#14171F] px-1 cursor-pointer"
                           >
                             {btn.lbl}
@@ -1146,26 +1250,24 @@ export function SmartPickerView({
               })}
             </div>
           ) : isDigits ? (
-            /* GROUP3 / GROUP6 0-9 BOARD (复式 & 胆拖) */
             <div className="mt-5 rounded-xl border border-[#EFECE5] bg-[#FCFBF9] p-4">
               <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                 <span className="text-sm font-semibold text-[#14171F]">
                   {isDanTuo
                     ? effectiveDigitMode === 'group3'
-                      ? '组选三胆拖（选 1 个胆码 + 至少 2 个拖码）'
-                      : '组选六胆拖（选 1~2 个胆码 + 拖码，胆+拖 ≥ 4）'
+                      ? '组选三胆拖：先点「选胆码」选 1 胆，再点「选拖码」选拖码'
+                      : '组选六胆拖：先点「选胆码」选 1~2 胆，再点「选拖码」选拖码'
                     : effectiveDigitMode === 'group3'
-                      ? '组选三复式（选 2~10 个数字，如 4码=12注，6码=30注）'
-                      : '组选六单/复式（选 3~10 个数字，如 4码=4注，6码=20注）'}
+                      ? '组选三复式：亲手选 2~10 个数字（选好后右侧可直接展开全部组三单注）'
+                      : '组选六复式：亲手选 3~10 个数字（如选 4码/6码，右侧可直接展开全部组六单注）'}
                 </span>
                 <div className="flex items-center gap-2 text-xs text-[#666E7D]">
-                  {isDanTuo && (
+                  {isDanTuo ? (
                     <span>
                       胆 <strong className="font-num text-amber-700">{danFront.length}</strong> /
                       拖 <strong className="font-num text-[#D92D20]">{selectedFront.length}</strong>
                     </span>
-                  )}
-                  {!isDanTuo && (
+                  ) : (
                     <span>
                       已选{' '}
                       <strong className="font-num text-[#D92D20]">{selectedFront.length}</strong> 码
@@ -1209,7 +1311,6 @@ export function SmartPickerView({
               </div>
             </div>
           ) : isKeno ? (
-            /* KL8 80-BALL BOARD (复式 & 胆拖) */
             <div className="mt-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                 <span className="text-[#5A6270]">
@@ -1300,7 +1401,6 @@ export function SmartPickerView({
               </div>
             </div>
           ) : (
-            /* LOTTO DUAL-ZONE BOARD (单/复式 & 胆拖) */
             <>
               <div className="mt-5">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -1450,7 +1550,7 @@ export function SmartPickerView({
                 className="inline-flex items-center gap-1.5 rounded-xl bg-[#14171F] px-3.5 py-2 text-xs font-medium text-white transition hover:bg-[#272C3A] cursor-pointer"
               >
                 <Dices className="h-3.5 w-3.5" />
-                按当前规模机选填盘
+                按下方自定义参数机选填盘
               </button>
               <button
                 type="button"
@@ -1459,6 +1559,7 @@ export function SmartPickerView({
                   setSelectedBack([]);
                   setDanFront([]);
                   setDanBack([]);
+                  setExpandedBoard(null);
                   setSelectedPositions(Array.from({ length: cfg.frontPick }, () => []));
                 }}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#DFDCD3] bg-white px-3 py-2 text-xs font-medium text-[#454C59] hover:border-[#14171F] cursor-pointer"
@@ -1496,6 +1597,90 @@ export function SmartPickerView({
               )}
             </div>
           </div>
+
+          {/* Expanded Single-Bet List Drawer (When user expands their hand-picked 胆拖 / 复式 / 定位!) */}
+          {expandedBoard && expandedBoard.lines.length > 0 && (
+            <div className="mt-5 rounded-xl border border-[#D4DFF7] bg-[#F7FAFF] p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs">
+                  <Layers className="h-4 w-4 text-[#1D5FD6]" />
+                  <span className="font-bold text-[#14171F]">
+                    {expandedBoard.title}：已生成 {expandedBoard.totalBets} 注单式号码
+                  </span>
+                  {expandedBoard.truncated && (
+                    <span className="text-[11px] text-[#666E7D]">
+                      （仅预览前 {expandedBoard.lines.length} 注）
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const txt = expandedBoard.lines
+                        .map((l, idx) => {
+                          const f = l.front.map((n) => formatBallNumber(game, n)).join(' ');
+                          const b = l.back.length ? ` + ${l.back.map(pad2).join(' ')}` : '';
+                          return `${idx + 1}. ${f}${b}`;
+                        })
+                        .join('\n');
+                      triggerCopy(txt, 'expanded-all');
+                    }}
+                    className="inline-flex items-center gap-1 rounded-lg border border-[#C7D7FE] bg-white px-2.5 py-1 text-xs font-medium text-[#1849A9] hover:border-[#1849A9] cursor-pointer"
+                  >
+                    {copiedKey === 'expanded-all' ? (
+                      <>
+                        <Check className="h-3.5 w-3.5 text-emerald-600" />
+                        已复制全部
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="h-3.5 w-3.5" />
+                        复制全部单式
+                      </>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setExpandedBoard(null)}
+                    className="rounded-lg border border-[#DCD9CE] bg-white px-2 py-1 text-xs text-[#666E7D] hover:text-[#14171F] cursor-pointer"
+                  >
+                    收起
+                  </button>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 max-h-64 overflow-y-auto pr-1">
+                {expandedBoard.lines.map((line, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-2 rounded-lg border border-[#E2EAFA] bg-white px-3 py-1.5"
+                  >
+                    <span className="font-num text-[11px] text-[#8B92A0]">#{idx + 1}</span>
+                    <div className="flex items-center gap-1">
+                      {line.front.map((n, bIdx) => (
+                        <Ball
+                          key={`ex-f-${idx}-${bIdx}-${n}`}
+                          num={n}
+                          zone="front"
+                          size="xs"
+                          digit={isDigits}
+                        />
+                      ))}
+                      {line.back.length > 0 && (
+                        <>
+                          <span className="text-[#BDB8AA] text-xs">+</span>
+                          {line.back.map((n) => (
+                            <Ball key={`ex-b-${idx}-${n}`} num={n} zone="back" size="xs" />
+                          ))}
+                        </>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Right 4 cols: Real-time Structure Health Inspector */}
@@ -1503,9 +1688,9 @@ export function SmartPickerView({
           <div>
             <div className="flex items-center justify-between pb-3.5 border-b border-[#EFECE5]">
               <div>
-                <h3 className="text-sm font-bold text-[#14171F]">组合结构体检</h3>
+                <h3 className="text-sm font-bold text-[#14171F]">组合结构体检与拆单</h3>
                 <p className="text-[11px] text-[#757E8F] mt-0.5">
-                  实时核算单式 / 复式 / 定位 / 胆拖注数与特征
+                  自选好复式 / 胆拖 / 定位后，可一键展开单式号码
                 </p>
               </div>
               {isCompleteSelection && (
@@ -1522,17 +1707,17 @@ export function SmartPickerView({
               <div className="my-8 rounded-xl border border-dashed border-[#DCD9CE] bg-[#FAF9F6] p-6 text-center">
                 <p className="text-sm font-medium text-[#454C59]">
                   {isDanTuo
-                    ? '请先点击「选胆码」选定胆码，再点「选拖码」补充足够拖码'
+                    ? '先在左侧点「选胆码」选出胆码，再点「选拖码」挑出拖码'
                     : isDigits
                       ? effectiveDigitMode === 'direct'
                         ? `请在左侧为全部 ${cfg.frontPick} 个位置各选至少 1 个数字`
-                        : `请在左侧选择至少 ${effectiveDigitMode === 'group3' ? 2 : 3} 个数字（如 4码/6码复式）`
+                        : `请在左侧亲手点选 ${effectiveDigitMode === 'group3' ? '2~10' : '3~10'} 个数字（如选 4码或 6码）`
                       : isKeno
                         ? `请在左侧选择至少 ${kl8Play} 个号码（选${kl8Play}玩法）`
                         : `请在左侧至少选择 ${cfg.frontPick} 个${cfg.frontLabel} + ${cfg.backPick} 个${cfg.backLabel}`}
                 </p>
                 <p className="mt-1.5 text-xs text-[#7B8392]">
-                  或点击「按当前规模机选填盘」立即生成并查看 200 期模拟回测
+                  选好后点下方「展开生成单式号码」即可直接出号！
                 </p>
               </div>
             ) : (
@@ -1612,9 +1797,7 @@ export function SmartPickerView({
                     </div>
                   </div>
                   <div className="rounded-xl border border-[#EFECE5] bg-[#FCFBF9] p-2.5">
-                    <div className="text-[#757E8F]">
-                      {isDigits ? '和值 / 跨度' : '和值 / 跨度'}
-                    </div>
+                    <div className="text-[#757E8F]">和值 / 跨度</div>
                     <div className="mt-0.5 font-num text-sm font-bold text-[#14171F]">
                       {structure.sum} <span className="text-[#C0BBB0]">/</span> {structure.span}
                     </div>
@@ -1680,6 +1863,18 @@ export function SmartPickerView({
 
           {/* Right Column Footer Actions */}
           <div className="mt-5 pt-4 border-t border-[#EFECE5] space-y-2">
+            {/* Primary button for hand-picked 胆拖/复式/定位: Expand into exact single tickets! */}
+            {isCompleteSelection && structure.betCount >= 2 && (
+              <button
+                type="button"
+                onClick={handleExpandBoardTickets}
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#1D5FD6] px-3 py-2.5 text-xs font-semibold text-white transition hover:bg-[#164EB5] cursor-pointer"
+              >
+                <Layers className="h-3.5 w-3.5" />
+                展开生成全部单式号码（共 {structure.betCount} 注）
+              </button>
+            )}
+
             <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -1771,75 +1966,260 @@ export function SmartPickerView({
         </div>
       </div>
 
-      {/* Bottom Section: Multi-Strategy Batch Generator (Full Scale Support for All 6 Games!) */}
+      {/* Bottom Section: Fully Customizable Smart Batch Generator */}
       <section className="rounded-2xl border border-[#E6E4DD] bg-white p-5 sm:p-6 shadow-[0_1px_2px_rgba(20,23,31,0.04)]">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between pb-5 border-b border-[#EFECE5]">
-          <div className="space-y-1">
+        <div className="flex flex-col gap-3 pb-5 border-b border-[#EFECE5]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <Wand2 className="h-4 w-4 text-[#D92D20]" />
               <h2 className="text-base font-bold text-[#14171F]">
-                多策略智能批量机选（{cfg.shortName}
-                {isKeno
-                  ? ` · 选${kl8Play}${isDanTuo ? '胆拖' : ''}`
-                  : isDigits
-                    ? ` · ${
-                        effectiveDigitMode === 'direct'
-                          ? '直选/定位'
-                          : effectiveDigitMode === 'group3'
-                            ? isDanTuo
-                              ? '组三胆拖'
-                              : '组三复式'
-                            : isDanTuo
-                              ? '组六胆拖'
-                              : '组六复式'
-                      }`
-                    : isDanTuo
-                      ? ' · 胆拖'
-                      : ''}
-                ）
+                自定义参数智能生成（自己定几个胆、几个拖、复式几码、组三/组六/定位，选好再生成）
               </h2>
             </div>
-            <p className="text-xs text-[#646C7B]">{activeStrategyMeta.description}</p>
+            <span className="rounded-full bg-[#FEF3F2] border border-[#FECDCA] px-3 py-1 font-num text-xs font-bold text-[#B42318]">
+              每组：{customGenSummary.label} = {customGenSummary.bets} 注 ·{' '}
+              {formatCurrency(customGenSummary.cost)}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
-            {/* Universal Scale Selector across ALL 6 games (including 4码/6码 3D复式, 定位复式, 胆拖!) */}
-            <label className="flex items-center gap-1.5 text-xs text-[#5A6270]">
-              <span>规模</span>
-              <select
-                value={selectedScaleId}
-                onChange={(e) => setSelectedScaleId(e.target.value)}
-                className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-2 text-xs font-num font-semibold text-[#14171F]"
-              >
-                {scaleOptions.map((opt) => (
-                  <option key={opt.id} value={opt.id}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
-            </label>
+          {/* Interactive Custom Parameter Controls Bar */}
+          <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {/* Digits 3D/PL3 Direct: choose 定位每位几码 OR 全复式几码 */}
+            {isDigits && effectiveDigitMode === 'direct' && (
+              <>
+                {game !== 'pl5' && (
+                  <div className="inline-flex rounded-xl bg-[#F4F3EE] p-0.5 border border-[#E6E4DD] text-xs">
+                    <button
+                      type="button"
+                      onClick={() => setDirectSubMode('positional')}
+                      className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
+                        directSubMode === 'positional'
+                          ? 'bg-white text-[#14171F] shadow-2xs'
+                          : 'text-[#5A6270]'
+                      }`}
+                    >
+                      分位定码数
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDirectSubMode('box')}
+                      className={`rounded-lg px-2.5 py-1 font-semibold cursor-pointer ${
+                        directSubMode === 'box'
+                          ? 'bg-white text-[#14171F] shadow-2xs'
+                          : 'text-[#5A6270]'
+                      }`}
+                    >
+                      N码直选复式
+                    </button>
+                  </div>
+                )}
 
-            <label className="flex items-center gap-1.5 text-xs text-[#5A6270]">
-              <span>组数</span>
-              <select
-                value={batchCount}
-                onChange={(e) => setBatchCount(Number(e.target.value))}
-                className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-2 text-xs font-num font-medium text-[#14171F]"
-              >
-                <option value={1}>1 组</option>
-                <option value={5}>5 组</option>
-                <option value={10}>10 组</option>
-              </select>
-            </label>
+                {directSubMode === 'box' && game !== 'pl5' ? (
+                  <CountStepper
+                    label="直选复式码数"
+                    value={customBoxCount}
+                    min={2}
+                    max={9}
+                    accent="red"
+                    onChange={setCustomBoxCount}
+                  />
+                ) : (
+                  cfg.positionLabels?.map((posLbl, pIdx) => (
+                    <CountStepper
+                      key={posLbl}
+                      label={posLbl}
+                      value={customPosCounts[pIdx] ?? 1}
+                      min={1}
+                      max={game === 'pl5' ? 6 : 9}
+                      accent="red"
+                      onChange={(next) =>
+                        setCustomPosCounts((prev) =>
+                          prev.map((v, idx) => (idx === pIdx ? next : v))
+                        )
+                      }
+                    />
+                  ))
+                )}
+              </>
+            )}
 
-            <button
-              type="button"
-              onClick={handleBatchGenerate}
-              className="inline-flex items-center gap-1.5 rounded-xl bg-[#14171F] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#272D3B] cursor-pointer"
-            >
-              <Dices className="h-4 w-4" />
-              立即生成 {batchCount} 组
-            </button>
+            {/* Digits 3D/PL3 Group6 or Group3 */}
+            {isDigits && effectiveDigitMode !== 'direct' && (
+              <>
+                {isDanTuo ? (
+                  <>
+                    <CountStepper
+                      label="胆码个数"
+                      value={customDanFrontCount}
+                      min={1}
+                      max={effectiveDigitMode === 'group3' ? 1 : 2}
+                      unit="胆"
+                      accent="amber"
+                      onChange={setCustomDanFrontCount}
+                    />
+                    <CountStepper
+                      label="拖码个数"
+                      value={effectiveTuoFrontCount}
+                      min={minTuoFront}
+                      max={10 - customDanFrontCount}
+                      unit="拖"
+                      accent="red"
+                      onChange={setCustomTuoFrontCount}
+                    />
+                  </>
+                ) : (
+                  <CountStepper
+                    label={effectiveDigitMode === 'group6' ? '组六选几码' : '组三选几码'}
+                    value={customFrontCount}
+                    min={effectiveDigitMode === 'group6' ? 3 : 2}
+                    max={10}
+                    accent="red"
+                    onChange={setCustomFrontCount}
+                  />
+                )}
+              </>
+            )}
+
+            {/* KL8 */}
+            {isKeno && (
+              <>
+                {isDanTuo ? (
+                  <>
+                    <CountStepper
+                      label={`选${kl8Play}胆码`}
+                      value={customDanFrontCount}
+                      min={1}
+                      max={Math.max(1, kl8Play - 1)}
+                      unit="胆"
+                      accent="amber"
+                      onChange={setCustomDanFrontCount}
+                    />
+                    <CountStepper
+                      label="拖码个数"
+                      value={effectiveTuoFrontCount}
+                      min={minTuoFront}
+                      max={16}
+                      unit="拖"
+                      accent="red"
+                      onChange={setCustomTuoFrontCount}
+                    />
+                  </>
+                ) : (
+                  <CountStepper
+                    label={`选${kl8Play}共选几码`}
+                    value={customFrontCount}
+                    min={kl8Play}
+                    max={16}
+                    accent="red"
+                    onChange={setCustomFrontCount}
+                  />
+                )}
+              </>
+            )}
+
+            {/* Lotto (SSQ / DLT) */}
+            {isLotto && (
+              <>
+                {isDanTuo ? (
+                  <>
+                    <CountStepper
+                      label={`${cfg.frontLabel}胆码`}
+                      value={customDanFrontCount}
+                      min={1}
+                      max={cfg.frontPick - 1}
+                      unit="胆"
+                      accent="amber"
+                      onChange={setCustomDanFrontCount}
+                    />
+                    <CountStepper
+                      label={`${cfg.frontLabel}拖码`}
+                      value={effectiveTuoFrontCount}
+                      min={minTuoFront}
+                      max={16}
+                      unit="拖"
+                      accent="red"
+                      onChange={setCustomTuoFrontCount}
+                    />
+                    {game === 'dlt' && (
+                      <CountStepper
+                        label="后区胆码"
+                        value={customDanBackCount}
+                        min={0}
+                        max={1}
+                        unit="胆"
+                        accent="amber"
+                        onChange={setCustomDanBackCount}
+                      />
+                    )}
+                    {game === 'dlt' && customDanBackCount > 0 ? (
+                      <CountStepper
+                        label="后区拖码"
+                        value={Math.max(2, customTuoBackCount)}
+                        min={2}
+                        max={11}
+                        unit="拖"
+                        accent="blue"
+                        onChange={setCustomTuoBackCount}
+                      />
+                    ) : (
+                      <CountStepper
+                        label={`${cfg.backLabel}码数`}
+                        value={customBackCount}
+                        min={cfg.backPick}
+                        max={cfg.backMax}
+                        accent="blue"
+                        onChange={setCustomBackCount}
+                      />
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <CountStepper
+                      label={`${cfg.frontLabel}复式码数`}
+                      value={customFrontCount}
+                      min={cfg.frontPick}
+                      max={16}
+                      accent="red"
+                      onChange={setCustomFrontCount}
+                    />
+                    <CountStepper
+                      label={`${cfg.backLabel}码数`}
+                      value={customBackCount}
+                      min={cfg.backPick}
+                      max={cfg.backMax}
+                      accent="blue"
+                      onChange={setCustomBackCount}
+                    />
+                  </>
+                )}
+              </>
+            )}
+
+            {/* Batch count + Generate CTA */}
+            <div className="ml-auto flex items-center gap-2">
+              <label className="flex items-center gap-1.5 text-xs text-[#5A6270]">
+                <span>生成</span>
+                <select
+                  value={batchCount}
+                  onChange={(e) => setBatchCount(Number(e.target.value))}
+                  className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-2 text-xs font-num font-medium text-[#14171F]"
+                >
+                  <option value={1}>1 组</option>
+                  <option value={3}>3 组</option>
+                  <option value={5}>5 组</option>
+                  <option value={10}>10 组</option>
+                </select>
+              </label>
+
+              <button
+                type="button"
+                onClick={handleBatchGenerate}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-[#D92D20] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#B42318] cursor-pointer"
+              >
+                <Dices className="h-4 w-4" />
+                按设定生成 {batchCount} 组
+              </button>
+            </div>
           </div>
         </div>
 
@@ -1876,8 +2256,8 @@ export function SmartPickerView({
           <div className="mt-5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="text-xs font-medium text-[#5A6270]">
-                已生成 <strong className="font-num text-[#14171F]">{generated.length}</strong>{' '}
-                组「{activeScale?.label}」
+                已按「<strong className="text-[#14171F]">{customGenSummary.label}</strong>」生成{' '}
+                <strong className="font-num text-[#14171F]">{generated.length}</strong> 组
               </span>
               <div className="flex items-center gap-2">
                 <button
@@ -1893,12 +2273,12 @@ export function SmartPickerView({
                         digitMode: g.digitMode,
                         kl8Play: g.kl8Play,
                         methodTag:
-                          g.danFront?.length || (g.positions?.some((p) => p.length > 1) ?? false)
+                          g.danFront?.length || customGenSummary.bets > 1
                             ? '胆拖/复式'
                             : strategy === 'random'
                               ? '真随机机选'
                               : '冷热/结构优选',
-                        note: `${activeStrategyMeta.name} · ${activeScale?.label ?? ''}`,
+                        note: `${activeStrategyMeta.name} · ${customGenSummary.label}`,
                       }))
                     );
                     triggerSavedToast(`已批量记入 ${generated.length} 组到复盘账本`);
@@ -1920,7 +2300,7 @@ export function SmartPickerView({
                         positions: g.positions,
                         digitMode: g.digitMode,
                         kl8Play: g.kl8Play,
-                        strategy: `${activeStrategyMeta.name} · ${activeScale?.label ?? ''}`,
+                        strategy: `${activeStrategyMeta.name} · ${customGenSummary.label}`,
                       }))
                     );
                     triggerSavedToast(`已批量存入 ${generated.length} 组到号篮`);
@@ -1947,99 +2327,136 @@ export function SmartPickerView({
                   isDigits &&
                   item.digitMode === 'direct' &&
                   Boolean(item.positions?.some((p) => p.length > 1));
+                const isExpanded = expandedRowIdx === idx;
+                const expandedData = isExpanded
+                  ? expandTicketCombinations(game, item, 120)
+                  : null;
 
                 return (
-                  <div
-                    key={rowKey}
-                    className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between bg-white px-4 py-3 hover:bg-[#FCFBF8] transition"
-                  >
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-num text-xs font-semibold text-[#8A92A0] w-6">
-                        #{idx + 1}
-                      </span>
-
-                      {isMultiDirect && item.positions ? (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {item.positions.map((slot, pIdx) => (
-                            <span
-                              key={pIdx}
-                              className="rounded-lg bg-[#FEF3F2] border border-[#FECDCA] px-2 py-0.5 font-num text-xs font-bold text-[#B42318]"
-                            >
-                              {cfg.positionLabels?.[pIdx]?.[0]}:{slot.join('')}
-                            </span>
-                          ))}
-                        </div>
-                      ) : (
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          {(item.danFront ?? []).map((n) => (
-                            <Ball
-                              key={`gdf-${n}`}
-                              num={n}
-                              zone="front"
-                              size="sm"
-                              digit={isDigits}
-                              locked
-                            />
-                          ))}
-                          {item.danFront && item.danFront.length > 0 && (
-                            <span className="text-[10px] font-bold text-amber-700">拖</span>
-                          )}
-                          {item.front.map((n, bIdx) => (
-                            <Ball
-                              key={`gf-${bIdx}-${n}`}
-                              num={n}
-                              zone="front"
-                              size="sm"
-                              digit={isDigits}
-                            />
-                          ))}
-                          {isLotto && (
-                            <>
-                              <span className="mx-0.5 text-[#BDB8AA]">+</span>
-                              {(item.danBack ?? []).map((n) => (
-                                <Ball key={`gdb-${n}`} num={n} zone="back" size="sm" locked />
-                              ))}
-                              {item.back.map((n) => (
-                                <Ball key={`gb-${n}`} num={n} zone="back" size="sm" />
-                              ))}
-                            </>
-                          )}
-                        </div>
-                      )}
-
-                      <div className="ml-1 flex flex-wrap items-center gap-1.5 text-[11px] font-num text-[#666E7D]">
-                        <span className="rounded bg-[#FEF3F2] text-[#B42318] px-1.5 py-0.5 font-semibold">
-                          {a.betCount}注 · {formatCurrency(a.cost)}
+                  <div key={rowKey} className="bg-white">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-4 py-3 hover:bg-[#FCFBF8] transition">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-num text-xs font-semibold text-[#8A92A0] w-6">
+                          #{idx + 1}
                         </span>
-                        <span className="rounded bg-[#F4F3EE] px-1.5 py-0.5">和 {a.sum}</span>
-                        <span className="rounded bg-[#F4F3EE] px-1.5 py-0.5">
-                          奇偶 {a.oddCount}:{a.evenCount}
-                        </span>
+
+                        {isMultiDirect && item.positions ? (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {item.positions.map((slot, pIdx) => (
+                              <span
+                                key={pIdx}
+                                className="rounded-lg bg-[#FEF3F2] border border-[#FECDCA] px-2 py-0.5 font-num text-xs font-bold text-[#B42318]"
+                              >
+                                {cfg.positionLabels?.[pIdx]?.[0]}:{slot.join('')}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {(item.danFront ?? []).map((n) => (
+                              <Ball
+                                key={`gdf-${n}`}
+                                num={n}
+                                zone="front"
+                                size="sm"
+                                digit={isDigits}
+                                locked
+                              />
+                            ))}
+                            {item.danFront && item.danFront.length > 0 && (
+                              <span className="text-[10px] font-bold text-amber-700">拖</span>
+                            )}
+                            {item.front.map((n, bIdx) => (
+                              <Ball
+                                key={`gf-${bIdx}-${n}`}
+                                num={n}
+                                zone="front"
+                                size="sm"
+                                digit={isDigits}
+                              />
+                            ))}
+                            {isLotto && (
+                              <>
+                                <span className="mx-0.5 text-[#BDB8AA]">+</span>
+                                {(item.danBack ?? []).map((n) => (
+                                  <Ball key={`gdb-${n}`} num={n} zone="back" size="sm" locked />
+                                ))}
+                                {item.back.map((n) => (
+                                  <Ball key={`gb-${n}`} num={n} zone="back" size="sm" />
+                                ))}
+                              </>
+                            )}
+                          </div>
+                        )}
+
+                        <div className="ml-1 flex flex-wrap items-center gap-1.5 text-[11px] font-num text-[#666E7D]">
+                          <span className="rounded bg-[#FEF3F2] text-[#B42318] px-1.5 py-0.5 font-semibold">
+                            {a.betCount}注 · {formatCurrency(a.cost)}
+                          </span>
+                          <span className="rounded bg-[#F4F3EE] px-1.5 py-0.5">和 {a.sum}</span>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (isDigits && item.digitMode === 'direct') {
-                            setSelectedPositions(item.positions ?? item.front.map((d) => [d]));
-                          } else {
-                            setSelectedFront(item.front);
-                            setSelectedBack(item.back);
-                            setDanFront(item.danFront ?? []);
-                            setDanBack(item.danBack ?? []);
-                          }
-                        }}
-                        className="rounded-lg border border-[#E2DFD6] px-2.5 py-1 text-[11px] font-medium text-[#454C59] hover:border-[#14171F] cursor-pointer"
-                      >
-                        载入盘面
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onLogToJournal([
-                            {
+                      <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                        {a.betCount >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedRowIdx(isExpanded ? null : idx)}
+                            className="inline-flex items-center gap-0.5 rounded-lg border border-[#C7D7FE] bg-[#EFF4FF] px-2 py-1 text-[11px] font-semibold text-[#1849A9] hover:border-[#1849A9] cursor-pointer"
+                          >
+                            展开单注
+                            {isExpanded ? (
+                              <ChevronUp className="h-3 w-3" />
+                            ) : (
+                              <ChevronDown className="h-3 w-3" />
+                            )}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (isDigits && item.digitMode === 'direct') {
+                              setSelectedPositions(item.positions ?? item.front.map((d) => [d]));
+                            } else {
+                              setSelectedFront(item.front);
+                              setSelectedBack(item.back);
+                              setDanFront(item.danFront ?? []);
+                              setDanBack(item.danBack ?? []);
+                            }
+                          }}
+                          className="rounded-lg border border-[#E2DFD6] px-2.5 py-1 text-[11px] font-medium text-[#454C59] hover:border-[#14171F] cursor-pointer"
+                        >
+                          载入盘面
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onLogToJournal([
+                              {
+                                front: item.front,
+                                back: item.back,
+                                danFront: item.danFront,
+                                danBack: item.danBack,
+                                positions: item.positions,
+                                digitMode: item.digitMode,
+                                kl8Play: item.kl8Play,
+                                methodTag:
+                                  item.danFront?.length || a.betCount > 1
+                                    ? '胆拖/复式'
+                                    : '真随机机选',
+                                note: `${activeStrategyMeta.name} · ${customGenSummary.label}`,
+                              },
+                            ]);
+                            triggerSavedToast('已记入复盘账本');
+                          }}
+                          className="rounded-lg border border-[#14171F] px-2.5 py-1 text-[11px] font-medium text-[#14171F] hover:bg-[#14171F] hover:text-white cursor-pointer"
+                        >
+                          记入复盘
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSendToChecker({
                               front: item.front,
                               back: item.back,
                               danFront: item.danFront,
@@ -2047,69 +2464,52 @@ export function SmartPickerView({
                               positions: item.positions,
                               digitMode: item.digitMode,
                               kl8Play: item.kl8Play,
-                              methodTag:
-                                item.danFront?.length || a.betCount > 1
-                                  ? '胆拖/复式'
-                                  : '真随机机选',
-                              note: `${activeStrategyMeta.name} · ${activeScale?.label ?? ''}`,
-                            },
-                          ]);
-                          triggerSavedToast('已记入复盘账本');
-                        }}
-                        className="rounded-lg border border-[#14171F] px-2.5 py-1 text-[11px] font-medium text-[#14171F] hover:bg-[#14171F] hover:text-white cursor-pointer"
-                      >
-                        记入复盘
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onSendToChecker({
-                            front: item.front,
-                            back: item.back,
-                            danFront: item.danFront,
-                            danBack: item.danBack,
-                            positions: item.positions,
-                            digitMode: item.digitMode,
-                            kl8Play: item.kl8Play,
-                            mode: 'backtest',
-                          })
-                        }
-                        className="rounded-lg border border-[#E2DFD6] px-2.5 py-1 text-[11px] font-medium text-[#1D5FD6] hover:border-[#1D5FD6] cursor-pointer"
-                      >
-                        回测
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onSaveTicket({
-                            front: item.front,
-                            back: item.back,
-                            danFront: item.danFront,
-                            danBack: item.danBack,
-                            positions: item.positions,
-                            digitMode: item.digitMode,
-                            kl8Play: item.kl8Play,
-                            strategy: activeStrategyMeta.name,
-                          });
-                          triggerSavedToast('已存入号篮');
-                        }}
-                        className="rounded-lg border border-[#E2DFD6] px-2.5 py-1 text-[11px] font-medium text-[#D92D20] hover:border-[#D92D20] cursor-pointer"
-                      >
-                        收藏
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => triggerCopy(formatTicketString(game, item), rowKey)}
-                        className="rounded-lg border border-[#E2DFD6] p-1 text-[#666E7D] hover:text-[#14171F] cursor-pointer"
-                        title="复制号码"
-                      >
-                        {copiedKey === rowKey ? (
-                          <Check className="h-3.5 w-3.5 text-emerald-600" />
-                        ) : (
-                          <Copy className="h-3.5 w-3.5" />
-                        )}
-                      </button>
+                              mode: 'backtest',
+                            })
+                          }
+                          className="rounded-lg border border-[#E2DFD6] px-2.5 py-1 text-[11px] font-medium text-[#1D5FD6] hover:border-[#1D5FD6] cursor-pointer"
+                        >
+                          回测
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => triggerCopy(formatTicketString(game, item), rowKey)}
+                          className="rounded-lg border border-[#E2DFD6] p-1 text-[#666E7D] hover:text-[#14171F] cursor-pointer"
+                          title="复制号码"
+                        >
+                          {copiedKey === rowKey ? (
+                            <Check className="h-3.5 w-3.5 text-emerald-600" />
+                          ) : (
+                            <Copy className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
                     </div>
+
+                    {isExpanded && expandedData && expandedData.lines.length > 0 && (
+                      <div className="border-t border-[#EFECE5] bg-[#FAF9F6] px-4 py-3">
+                        <div className="text-[11px] font-semibold text-[#5A6270] mb-2">
+                          拆单明细（共 {expandedData.totalBets} 注
+                          {expandedData.truncated ? `，展示前 ${expandedData.lines.length} 注` : ''}
+                          ）：
+                        </div>
+                        <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto">
+                          {expandedData.lines.map((l, lIdx) => (
+                            <span
+                              key={lIdx}
+                              className="inline-flex items-center gap-1 rounded-md border border-[#E2DFD6] bg-white px-2 py-0.5 font-num text-xs font-semibold text-[#14171F]"
+                            >
+                              {l.front.map((n) => formatBallNumber(game, n)).join(' ')}
+                              {l.back.length > 0 && (
+                                <span className="text-[#1D5FD6]">
+                                  +{l.back.map(pad2).join(' ')}
+                                </span>
+                              )}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
