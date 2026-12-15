@@ -1,0 +1,9 @@
+name = "caice-lab"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "dist"
+
+# 可选：如希望在 Cloudflare 控制台开启 KV 持久化缓存，取消下方注释并填入 namespace id
+# 不绑定 KV 也能 100% 正常工作（默认使用 Cloudflare Edge Cache API + 静态历史快照降级）
+# [[kv_namespaces]]
+# binding = "LOTTERY_KV"
+# id = "YOUR_KV_NAMESPACE_ID"

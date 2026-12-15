@@ -1,0 +1,37 @@
+name: Sync Official Lottery Draws
+
+on:
+  schedule:
+    # 北京时间 22:15 (UTC 14:15) 每日自动同步，覆盖双色球/大乐透/福彩3D/快乐8/排列3/排列5
+    - cron: '15 14 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Fetch latest 200 draws for all 6 games
+        run: node scripts/sync-data.mjs
+
+      - name: Commit updated snapshots if changed
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add public/data/*.json
+          if ! git diff --cached --quiet; then
+            git commit -m "chore(data): auto-sync latest official lottery draws"
+            git push
+          else
+            echo "No new draws to commit."
+          fi

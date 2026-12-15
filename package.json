@@ -1,0 +1,32 @@
+{
+  "name": "caice-lab",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "理性彩票选号 · 走势统计 · 历史核对平台（Cloudflare Pages + Functions 免费部署）",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "sync:data": "node scripts/sync-data.mjs",
+    "cf:dev": "npm run build && npx wrangler pages dev dist --port 8788",
+    "cf:deploy": "npm run build && npx wrangler pages deploy dist",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.functions.json --noEmit"
+  },
+  "dependencies": {
+    "lucide-react": "^0.511.0",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20250520.0",
+    "@tailwindcss/vite": "^4.1.7",
+    "@types/react": "^19.1.5",
+    "@types/react-dom": "^19.1.5",
+    "@vitejs/plugin-react": "^4.5.0",
+    "tailwindcss": "^4.1.7",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "wrangler": "^4.16.1"
+  }
+}
