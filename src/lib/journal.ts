@@ -4,18 +4,21 @@ import type {
   GameType,
   TicketCheckResult,
 } from '../types/lottery';
-import { formatBallNumber, GAME_CONFIGS } from './games';
+import { GAME_CONFIGS } from './games';
 import { calcBetCount, calcDigitsBetCount, calcKl8BetCount, checkTicketAgainstDraw } from './math';
+import { formatTicketString } from './picker';
 
 export type PurchaseMethodTag =
   | '真随机机选'
   | '看走势/折线'
   | '冷热/结构优选'
+  | '胆拖/复式'
   | '固定守号'
   | '灵感自选';
 
 export const PURCHASE_METHOD_TAGS: PurchaseMethodTag[] = [
   '真随机机选',
+  '胆拖/复式',
   '看走势/折线',
   '冷热/结构优选',
   '固定守号',
@@ -25,19 +28,19 @@ export const PURCHASE_METHOD_TAGS: PurchaseMethodTag[] = [
 export interface JournalEntry {
   id: string;
   game: GameType;
-  /** Target issue number, e.g. '2026144' or '26144' */
   issue: string;
-  /** Purchase date YYYY-MM-DD */
   purchaseDate: string;
   front: number[];
   back: number[];
+  danFront?: number[];
+  danBack?: number[];
   positions?: number[][];
   digitMode?: DigitPlayMode;
   kl8Play?: number;
   isAdditional?: boolean;
-  multiplier: number; // 倍投倍数 (1, 2, 5...)
+  multiplier: number;
   betCount: number;
-  cost: number; // 总花费（含倍数）
+  cost: number;
   methodTag: PurchaseMethodTag;
   note?: string;
   createdAt: string;
@@ -48,7 +51,7 @@ export interface SettledJournalEntry {
   status: 'pending' | 'won' | 'lost';
   draw: DrawRecord | null;
   checkResult: TicketCheckResult | null;
-  prizeAmount: number; // 乘以倍数后的总奖金
+  prizeAmount: number;
   netProfit: number;
 }
 
@@ -70,7 +73,7 @@ export function saveJournalEntries(entries: JournalEntry[]): void {
   try {
     localStorage.setItem(JOURNAL_STORAGE_KEY, JSON.stringify(entries));
   } catch {
-    // ignore storage quota errors
+    // ignore
   }
 }
 
@@ -92,7 +95,6 @@ export function saveMonthlyBudget(budget: number): void {
   }
 }
 
-/** Suggest the next upcoming issue string from the latest official issue */
 export function guessNextIssue(latestIssue: string | undefined): string {
   if (!latestIssue) return '';
   const m = latestIssue.match(/^(\d+)$/);
@@ -105,6 +107,8 @@ export function computeEntryCost(params: {
   game: GameType;
   front: number[];
   back: number[];
+  danFront?: number[];
+  danBack?: number[];
   positions?: number[][];
   digitMode?: DigitPlayMode;
   kl8Play?: number;
@@ -112,21 +116,30 @@ export function computeEntryCost(params: {
   multiplier: number;
 }): { betCount: number; cost: number } {
   const cfg = GAME_CONFIGS[params.game];
+  const danFLen = params.danFront?.length ?? 0;
+  const danBLen = params.danBack?.length ?? 0;
   let betCount = 0;
+
   if (cfg.category === 'lotto') {
-    betCount = calcBetCount(params.game, params.front.length, params.back.length);
+    betCount = calcBetCount(params.game, params.front.length, params.back.length, danFLen, danBLen);
   } else if (cfg.category === 'keno') {
-    betCount = calcKl8BetCount(params.front.length, params.kl8Play ?? 5);
+    betCount = calcKl8BetCount(params.front.length, params.kl8Play ?? 5, danFLen);
   } else {
     const mode = params.game === 'pl5' ? 'direct' : params.digitMode ?? 'direct';
-    const positions =
-      params.positions ??
-      (mode === 'direct' ? params.front.map((d) => [d]) : []);
+    const positions = params.positions ?? (mode === 'direct' ? params.front.map((d) => [d]) : []);
     const isExactG3 =
       mode === 'group3' &&
+      danFLen === 0 &&
       params.front.length === 3 &&
       new Set(params.front).size === 2;
-    betCount = calcDigitsBetCount(params.game, mode, positions, params.front, isExactG3);
+    betCount = calcDigitsBetCount(
+      params.game,
+      mode,
+      positions,
+      params.front,
+      isExactG3,
+      params.danFront ?? []
+    );
   }
   const unitPrice =
     params.game === 'dlt' && params.isAdditional ? cfg.additionalPrice ?? 3 : cfg.basePrice;
@@ -134,7 +147,6 @@ export function computeEntryCost(params: {
   return { betCount, cost: betCount * unitPrice * mult };
 }
 
-/** Auto-reconciles every journal entry against loaded official draws */
 export function settleJournalEntry(
   entry: JournalEntry,
   drawsByGame: Record<GameType, DrawRecord[]>
@@ -145,7 +157,6 @@ export function settleJournalEntry(
     draws.find(
       (d) =>
         d.issue === cleanIssue ||
-        // Allow matching e.g. '2026143' vs '26143' if user entered 7-digit or 5-digit year format
         (d.issue.length === 5 && cleanIssue.endsWith(d.issue)) ||
         (cleanIssue.length === 5 && d.issue.endsWith(cleanIssue))
     ) ?? null;
@@ -170,8 +181,11 @@ export function settleJournalEntry(
       isAdditional: entry.isAdditional,
       digitMode: entry.digitMode,
       positions: entry.positions,
+      danFront: entry.danFront,
+      danBack: entry.danBack,
       isExactGroup3Single:
         entry.digitMode === 'group3' &&
+        !(entry.danFront && entry.danFront.length > 0) &&
         entry.front.length === 3 &&
         new Set(entry.front).size === 2,
       kl8Play: entry.kl8Play,
@@ -193,21 +207,11 @@ export function settleJournalEntry(
 }
 
 export function formatJournalNumbers(entry: JournalEntry): string {
-  const cfg = GAME_CONFIGS[entry.game];
-  if (cfg.category === 'digits') {
-    if (entry.positions && entry.positions.some((p) => p.length > 1)) {
-      return entry.positions.map((p) => p.join('')).join(' | ');
-    }
-    return entry.front.map((n) => formatBallNumber(entry.game, n)).join(' ');
+  const str = formatTicketString(entry.game, entry);
+  if (GAME_CONFIGS[entry.game].category === 'keno') {
+    return `[选${entry.kl8Play ?? entry.front.length}] ${str}`;
   }
-  if (cfg.category === 'keno') {
-    return `[选${entry.kl8Play ?? entry.front.length}] ${entry.front
-      .map((n) => formatBallNumber(entry.game, n))
-      .join(' ')}`;
-  }
-  return `${entry.front.map((n) => formatBallNumber(entry.game, n)).join(' ')} + ${entry.back
-    .map((n) => formatBallNumber(entry.game, n))
-    .join(' ')}`;
+  return str;
 }
 
 export function exportJournalCSV(settled: SettledJournalEntry[]): string {

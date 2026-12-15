@@ -29,29 +29,67 @@ export function classifyDigit3Pattern(digits: number[]): '豹子' | '组三' | '
   return '组六';
 }
 
-/** Calculate bet count for lotto (SSQ/DLT) */
-export function calcBetCount(game: GameType, frontLen: number, backLen: number): number {
+/** Calculate bet count for lotto (SSQ/DLT), supporting both 单/复式 and 胆拖 */
+export function calcBetCount(
+  game: GameType,
+  frontLen: number,
+  backLen: number,
+  danFrontLen = 0,
+  danBackLen = 0
+): number {
   const cfg = GAME_CONFIGS[game];
-  if (cfg.category === 'lotto') {
-    if (frontLen < cfg.frontPick || backLen < cfg.backPick) return 0;
-    return comb(frontLen, cfg.frontPick) * comb(backLen, cfg.backPick);
+  if (cfg.category !== 'lotto') return 0;
+
+  let frontWays = 0;
+  if (danFrontLen > 0) {
+    if (danFrontLen >= cfg.frontPick) return 0;
+    const needTuo = cfg.frontPick - danFrontLen;
+    if (frontLen < needTuo || danFrontLen + frontLen < cfg.frontPick + 1) return 0;
+    frontWays = comb(frontLen, needTuo);
+  } else {
+    if (frontLen < cfg.frontPick) return 0;
+    frontWays = comb(frontLen, cfg.frontPick);
   }
-  return 0;
+
+  let backWays = 0;
+  if (danBackLen > 0) {
+    if (danBackLen >= cfg.backPick) return 0;
+    const needBackTuo = cfg.backPick - danBackLen;
+    if (backLen < needBackTuo || danBackLen + backLen < cfg.backPick + 1) return 0;
+    backWays = comb(backLen, needBackTuo);
+  } else {
+    if (backLen < cfg.backPick) return 0;
+    backWays = comb(backLen, cfg.backPick);
+  }
+
+  return frontWays * backWays;
 }
 
-/** Calculate bet count for KL8 (选1..选10, supports 复式 n >= play) */
-export function calcKl8BetCount(pickedCount: number, kl8Play: number): number {
-  if (kl8Play < 1 || kl8Play > 10 || pickedCount < kl8Play) return 0;
-  return comb(pickedCount, kl8Play);
+/** Calculate bet count for KL8 (选1..选10, supports 复式 and 胆拖) */
+export function calcKl8BetCount(
+  tuoOrPickedCount: number,
+  kl8Play: number,
+  danCount = 0
+): number {
+  if (kl8Play < 1 || kl8Play > 10) return 0;
+  if (danCount > 0) {
+    if (danCount >= kl8Play) return 0;
+    const needTuo = kl8Play - danCount;
+    if (tuoOrPickedCount < needTuo || danCount + tuoOrPickedCount < kl8Play + 1) return 0;
+    return comb(tuoOrPickedCount, needTuo);
+  }
+  if (tuoOrPickedCount < kl8Play) return 0;
+  return comb(tuoOrPickedCount, kl8Play);
 }
 
-/** Calculate bet count for digits (FC3D/PL3/PL5) */
+/** Calculate bet count for digits (FC3D/PL3/PL5), supporting 定位复式, 组三/组六复式, and 胆拖 */
 export function calcDigitsBetCount(
   game: GameType,
   mode: DigitPlayMode,
   positions: number[][],
   groupDigits: number[],
-  isExactGroup3Single = false
+  isExactGroup3Single = false,
+  danFront: number[] = []
 ): number {
   const cfg = GAME_CONFIGS[game];
   if (mode === 'direct' || game === 'pl5') {
@@ -64,14 +102,31 @@ export function calcDigitsBetCount(
     }
     return total;
   }
+
+  const danSet = new Set(danFront);
+  const tuoClean = Array.from(new Set(groupDigits)).filter((d) => !danSet.has(d));
+
   if (mode === 'group3') {
+    if (danSet.size > 0) {
+      // 组选三胆拖: 1 胆 + T 拖 (T >= 2) -> each drag forms 2 bets with the banker (aab, bba)
+      if (danSet.size !== 1 || tuoClean.length < 2) return 0;
+      return tuoClean.length * 2;
+    }
     if (isExactGroup3Single && groupDigits.length === 3 && new Set(groupDigits).size === 2) {
       return 1;
     }
     const n = new Set(groupDigits).size;
     return n >= 2 ? n * (n - 1) : 0;
   }
+
   // group6
+  if (danSet.size > 0) {
+    // 组选六胆拖: 1~2 胆 + 拖 (胆+拖 >= 4) -> C(T, 3 - D)
+    if (danSet.size > 2) return 0;
+    const need = 3 - danSet.size;
+    if (tuoClean.length < need || danSet.size + tuoClean.length < 4) return 0;
+    return comb(tuoClean.length, need);
+  }
   const n = new Set(groupDigits).size;
   return n >= 3 ? comb(n, 3) : 0;
 }
@@ -179,13 +234,15 @@ export interface CheckTicketOptions {
   positions?: number[][];
   isExactGroup3Single?: boolean;
   kl8Play?: number;
+  danFront?: number[];
+  danBack?: number[];
 }
 
 /**
  * Unified exact combinatorial prize evaluator for all 6 games:
- * - SSQ / DLT (single & 复式, 2026 7-tier & legacy 9-tier, DLT追加)
- * - FC3D / PL3 / PL5 (直选定位单复式, 组选三单复式, 组选六单复式)
- * - KL8 (选一 ~ 选十, 单式 & 复式, 当期真实赔付含全不中奖)
+ * - SSQ / DLT (single, 复式, 胆拖, 2026 7-tier & legacy 9-tier, DLT追加)
+ * - FC3D / PL3 / PL5 (直选定位单复式, 组选三单/复式/胆拖, 组选六单/复式/胆拖)
+ * - KL8 (选一 ~ 选十, 单式 / 复式 / 胆拖, 当期真实赔付含全不中奖)
  */
 export function checkTicketAgainstDraw(
   game: GameType,
@@ -200,6 +257,8 @@ export function checkTicketAgainstDraw(
       : optionsOrAdditional;
 
   const cfg = GAME_CONFIGS[game];
+  const danF = Array.from(new Set(opts.danFront ?? [])).sort((a, b) => a - b);
+  const danB = Array.from(new Set(opts.danBack ?? [])).sort((a, b) => a - b);
 
   // ---------------- DIGITS (FC3D / PL3 / PL5) ----------------
   if (cfg.category === 'digits') {
@@ -216,7 +275,8 @@ export function checkTicketAgainstDraw(
       effectiveMode,
       positions,
       frontPick,
-      opts.isExactGroup3Single
+      opts.isExactGroup3Single,
+      danF
     );
     const cost = betCount * cfg.basePrice;
 
@@ -229,19 +289,6 @@ export function checkTicketAgainstDraw(
         official && official.amount > 0 ? official.amount : game === 'pl5' ? 100_000 : 1040;
       const prizeName = game === 'pl5' ? '排列5一等奖' : '直选';
 
-      const breakdowns: PrizeTierBreakdown[] = won
-        ? [
-            {
-              level: 1,
-              name: prizeName,
-              betCount: 1,
-              unitAmount,
-              subtotal: unitAmount,
-              isFloating: false,
-            },
-          ]
-        : [];
-
       return {
         draw,
         frontHits,
@@ -252,28 +299,44 @@ export function checkTicketAgainstDraw(
         totalPrize: won ? unitAmount : 0,
         bestLevel: won ? 1 : null,
         bestPrizeName: won ? prizeName : '未中奖',
-        breakdowns,
+        breakdowns: won
+          ? [{ level: 1, name: prizeName, betCount: 1, unitAmount, subtotal: unitAmount, isFloating: false }]
+          : [],
         isPoolBoosted: false,
       };
     }
 
-    // Group3 or Group6 (3D / PL3)
+    // Group3 or Group6 (3D / PL3), supporting both 复式 and 胆拖
     const drawPattern = classifyDigit3Pattern(draw.front);
     const drawUnique = Array.from(new Set(draw.front));
-    const pickUnique = Array.from(new Set(frontPick));
-    const frontHits = pickUnique.filter((d) => drawUnique.includes(d));
+    const danSet = new Set(danF);
+    const tuoUnique = Array.from(new Set(frontPick)).filter((d) => !danSet.has(d));
+    const allSelected = Array.from(new Set([...danF, ...tuoUnique]));
+    const frontHits = allSelected.filter((d) => drawUnique.includes(d));
 
     let won = false;
     if (effectiveMode === 'group3' && drawPattern === '组三' && betCount > 0) {
-      if (opts.isExactGroup3Single && frontPick.length === 3) {
+      if (danF.length > 0) {
+        // 组三胆拖: banker MUST be one of the 2 draw digits, and the other draw digit MUST be in tuo
+        won =
+          drawUnique.includes(danF[0]) &&
+          drawUnique.every((d) => d === danF[0] || tuoUnique.includes(d));
+      } else if (opts.isExactGroup3Single && frontPick.length === 3) {
         const s1 = [...frontPick].sort((a, b) => a - b).join(',');
         const s2 = [...draw.front].sort((a, b) => a - b).join(',');
         won = s1 === s2;
       } else {
-        won = drawUnique.every((d) => pickUnique.includes(d));
+        won = drawUnique.every((d) => allSelected.includes(d));
       }
     } else if (effectiveMode === 'group6' && drawPattern === '组六' && betCount > 0) {
-      won = drawUnique.every((d) => pickUnique.includes(d));
+      if (danF.length > 0) {
+        // 组六胆拖: ALL bankers must appear in draw, and all remaining draw digits must be in tuo
+        won =
+          danF.every((d) => drawUnique.includes(d)) &&
+          drawUnique.every((d) => danSet.has(d) || tuoUnique.includes(d));
+      } else {
+        won = drawUnique.every((d) => allSelected.includes(d));
+      }
     }
 
     const tierCode = effectiveMode === 'group3' ? 'group3' : 'group6';
@@ -307,18 +370,24 @@ export function checkTicketAgainstDraw(
     };
   }
 
-  // ---------------- KENO (KL8) ----------------
+  // ---------------- KENO (KL8: 单式 / 复式 / 胆拖) ----------------
   if (cfg.category === 'keno') {
-    const uniqueFront = Array.from(new Set(frontPick))
-      .filter((n) => n >= 1 && n <= 80)
+    const danSet = new Set(danF);
+    const tuoClean = Array.from(new Set(frontPick))
+      .filter((n) => n >= 1 && n <= 80 && !danSet.has(n))
       .sort((a, b) => a - b);
-    const play = Math.max(1, Math.min(10, opts.kl8Play ?? Math.min(10, uniqueFront.length)));
-    const drawSet = new Set(draw.front);
-    const frontHits = uniqueFront.filter((n) => drawSet.has(n));
-    const n = uniqueFront.length;
-    const h = frontHits.length;
+    const allBalls = Array.from(new Set([...danF, ...tuoClean])).sort((a, b) => a - b);
+    const play = Math.max(1, Math.min(10, opts.kl8Play ?? Math.min(10, allBalls.length)));
 
-    const betCount = calcKl8BetCount(n, play);
+    const drawSet = new Set(draw.front);
+    const frontHits = allBalls.filter((n) => drawSet.has(n));
+    const dCount = danF.length;
+    const hDan = danF.filter((n) => drawSet.has(n)).length;
+    const tCount = tuoClean.length;
+    const hTuo = tuoClean.filter((n) => drawSet.has(n)).length;
+    const needTuo = play - dCount;
+
+    const betCount = calcKl8BetCount(tCount, play, dCount);
     const cost = betCount * cfg.basePrice;
 
     const prizeLookup = new Map<string, number>();
@@ -330,27 +399,27 @@ export function checkTicketAgainstDraw(
     let totalPrize = 0;
 
     if (betCount > 0) {
-      // Iterate hits from highest (play) down to 0 so bestLevel is first
-      for (let k = Math.min(h, play); k >= 0; k--) {
-        const ways = comb(h, k) * comb(n - h, play - k);
+      for (let kTuo = Math.min(hTuo, needTuo); kTuo >= 0; kTuo--) {
+        const ways = comb(hTuo, kTuo) * comb(tCount - hTuo, needTuo - kTuo);
         if (ways === 0) continue;
-        const code = `x${play}z${k}`;
+        const totalHitK = hDan + kTuo;
+        const code = `x${play}z${totalHitK}`;
         const hasDefault = code in KL8_DEFAULT_PAYOUTS;
         const recorded = prizeLookup.get(code);
         if (!hasDefault && (recorded === undefined || recorded <= 0)) continue;
 
-        let unitAmount = recorded !== undefined && recorded > 0 ? recorded : KL8_DEFAULT_PAYOUTS[code] ?? 0;
+        let unitAmount =
+          recorded !== undefined && recorded > 0 ? recorded : KL8_DEFAULT_PAYOUTS[code] ?? 0;
         const isFloating = code === 'x10z10';
         if (isFloating && unitAmount <= 0) unitAmount = 5_000_000;
         if (unitAmount <= 0) continue;
 
         const subtotal = Number((ways * unitAmount).toFixed(2));
         totalPrize = Number((totalPrize + subtotal).toFixed(2));
-        // Higher k -> lower level number (1 = top hit); k=0 -> last tier
-        const rankLevel = k === 0 ? play + 1 : play - k + 1;
+        const rankLevel = totalHitK === 0 ? play + 1 : play - totalHitK + 1;
         breakdowns.push({
           level: rankLevel,
-          name: k === 0 ? `选${play}中0（全不中）` : `选${play}中${k}`,
+          name: totalHitK === 0 ? `选${play}中0（全不中）` : `选${play}中${totalHitK}`,
           betCount: ways,
           unitAmount,
           subtotal,
@@ -376,21 +445,38 @@ export function checkTicketAgainstDraw(
     };
   }
 
-  // ---------------- LOTTO (SSQ / DLT) ----------------
+  // ---------------- LOTTO (SSQ / DLT: 单式 / 复式 / 胆拖) ----------------
   const frontSet = new Set(draw.front);
   const backSet = new Set(draw.back);
-  const uniqueFront = Array.from(new Set(frontPick)).sort((a, b) => a - b);
-  const uniqueBack = Array.from(new Set(backPick)).sort((a, b) => a - b);
+  const danFSet = new Set(danF);
+  const danBSet = new Set(danB);
 
-  const frontHits = uniqueFront.filter((n) => frontSet.has(n));
-  const backHits = uniqueBack.filter((n) => backSet.has(n));
+  const tuoFront = Array.from(new Set(frontPick))
+    .filter((n) => !danFSet.has(n))
+    .sort((a, b) => a - b);
+  const tuoBack = Array.from(new Set(backPick))
+    .filter((n) => !danBSet.has(n))
+    .sort((a, b) => a - b);
 
-  const nF = uniqueFront.length;
-  const nB = uniqueBack.length;
-  const hF = frontHits.length;
-  const hB = backHits.length;
+  const allFront = Array.from(new Set([...danF, ...tuoFront])).sort((a, b) => a - b);
+  const allBack = Array.from(new Set([...danB, ...tuoBack])).sort((a, b) => a - b);
 
-  const betCount = calcBetCount(game, nF, nB);
+  const frontHits = allFront.filter((n) => frontSet.has(n));
+  const backHits = allBack.filter((n) => backSet.has(n));
+
+  const dF = danF.length;
+  const hDanF = danF.filter((n) => frontSet.has(n)).length;
+  const tF = tuoFront.length;
+  const hTuoF = tuoFront.filter((n) => frontSet.has(n)).length;
+  const needTuoF = cfg.frontPick - dF;
+
+  const dB = danB.length;
+  const hDanB = danB.filter((n) => backSet.has(n)).length;
+  const tB = tuoBack.length;
+  const hTuoB = tuoBack.filter((n) => backSet.has(n)).length;
+  const needTuoB = cfg.backPick - dB;
+
+  const betCount = calcBetCount(game, tF, tB, dF, dB);
   const addActive = game === 'dlt' && Boolean(opts.isAdditional);
   const unitCost = addActive ? cfg.additionalPrice ?? 3 : cfg.basePrice;
   const cost = betCount * unitCost;
@@ -402,15 +488,15 @@ export function checkTicketAgainstDraw(
 
   const levelCounts = new Map<number, number>();
   if (betCount > 0) {
-    const maxKF = Math.min(hF, cfg.frontPick);
-    const maxKB = Math.min(hB, cfg.backPick);
-    for (let kF = 0; kF <= maxKF; kF++) {
-      const waysF = comb(hF, kF) * comb(nF - hF, cfg.frontPick - kF);
+    const maxKTF = Math.min(hTuoF, needTuoF);
+    const maxKTB = Math.min(hTuoB, needTuoB);
+    for (let kTF = 0; kTF <= maxKTF; kTF++) {
+      const waysF = comb(hTuoF, kTF) * comb(tF - hTuoF, needTuoF - kTF);
       if (waysF === 0) continue;
-      for (let kB = 0; kB <= maxKB; kB++) {
-        const waysB = comb(hB, kB) * comb(nB - hB, cfg.backPick - kB);
+      for (let kTB = 0; kTB <= maxKTB; kTB++) {
+        const waysB = comb(hTuoB, kTB) * comb(tB - hTuoB, needTuoB - kTB);
         if (waysB === 0) continue;
-        const level = classifyPrizeLevel(draw.ruleVersion, kF, kB);
+        const level = classifyPrizeLevel(draw.ruleVersion, hDanF + kTF, hDanB + kTB);
         if (level !== null) {
           levelCounts.set(level, (levelCounts.get(level) ?? 0) + waysF * waysB);
         }
@@ -475,9 +561,11 @@ export interface AnalyzeOptions {
   digitMode?: DigitPlayMode;
   positions?: number[][];
   kl8Play?: number;
+  danFront?: number[];
+  danBack?: number[];
 }
 
-/** Comprehensive combinatorial structure health check across all 6 games */
+/** Comprehensive combinatorial structure health check across all 6 games (including 胆拖) */
 export function analyzeStructure(
   game: GameType,
   frontNums: number[],
@@ -488,15 +576,16 @@ export function analyzeStructure(
   const cfg = GAME_CONFIGS[game];
   const latest = draws[0];
   const latestFrontSet = new Set(latest?.front ?? []);
+  const danF = Array.from(new Set(options.danFront ?? [])).sort((a, b) => a - b);
+  const danB = Array.from(new Set(options.danBack ?? [])).sort((a, b) => a - b);
 
   // ---------------- DIGITS ----------------
   if (cfg.category === 'digits') {
     const effectiveMode: DigitPlayMode = game === 'pl5' ? 'direct' : options.digitMode ?? 'direct';
     const positions = options.positions ?? [];
-    const betCount = calcDigitsBetCount(game, effectiveMode, positions, frontNums);
+    const betCount = calcDigitsBetCount(game, effectiveMode, positions, frontNums, false, danF);
     const cost = betCount * cfg.basePrice;
 
-    // For single positional draw inspect exact digits; for 复式 inspect deduplicated digits
     const isSingleDirect =
       effectiveMode === 'direct' &&
       positions.length === cfg.frontPick &&
@@ -505,19 +594,16 @@ export function analyzeStructure(
       ? positions.map((p) => p[0])
       : effectiveMode === 'direct'
         ? Array.from(new Set(positions.flat())).sort((a, b) => a - b)
-        : Array.from(new Set(frontNums)).sort((a, b) => a - b);
+        : Array.from(new Set([...danF, ...frontNums])).sort((a, b) => a - b);
 
     const sum = sampleDigits.reduce((a, b) => a + b, 0);
     const span =
-      sampleDigits.length >= 2
-        ? Math.max(...sampleDigits) - Math.min(...sampleDigits)
-        : 0;
+      sampleDigits.length >= 2 ? Math.max(...sampleDigits) - Math.min(...sampleDigits) : 0;
     const oddCount = sampleDigits.filter((n) => n % 2 === 1).length;
     const evenCount = sampleDigits.length - oddCount;
     const highCount = sampleDigits.filter((n) => n >= 5).length;
     const lowCount = sampleDigits.length - highCount;
 
-    // 012路 distribution (mod 3)
     const mod3 = [0, 0, 0];
     for (const d of sampleDigits) mod3[d % 3]++;
 
@@ -526,9 +612,15 @@ export function analyzeStructure(
       isSingleDirect && cfg.frontPick === 3
         ? classifyDigit3Pattern(sampleDigits)
         : effectiveMode === 'group3'
-          ? '组选三'
+          ? danF.length > 0
+            ? `组三胆拖 (${danF.length}胆${frontNums.filter((x) => !danF.includes(x)).length}拖)`
+            : `${sampleDigits.length}码组三复式`
           : effectiveMode === 'group6'
-            ? '组选六'
+            ? danF.length > 0
+              ? `组六胆拖 (${danF.length}胆${frontNums.filter((x) => !danF.includes(x)).length}拖)`
+              : sampleDigits.length > 3
+                ? `${sampleDigits.length}码组六复式`
+                : '组选六单式'
             : isSingleDirect && cfg.frontPick === 5
               ? `${new Set(sampleDigits).size}不同码`
               : `定位复式 (${betCount}注)`;
@@ -552,7 +644,6 @@ export function analyzeStructure(
         score -= 18;
         tags.push({ label: `和值 ${sum} 偏极端`, tone: 'warn' });
       }
-
       const [spanMin, spanMax] = cfg.healthySpanRange;
       if (span >= spanMin && span <= spanMax) {
         tags.push({ label: `跨度 ${span} 适中`, tone: 'good' });
@@ -560,21 +651,12 @@ export function analyzeStructure(
         score -= 12;
         tags.push({ label: `跨度 ${span} 偏窄/偏宽`, tone: 'neutral' });
       }
-
       if (oddCount === 0 || evenCount === 0) {
         score -= 14;
         tags.push({ label: `全奇/全偶 (${oddCount}:${evenCount})`, tone: 'warn' });
       } else {
         tags.push({ label: `奇偶 ${oddCount}:${evenCount} 均衡`, tone: 'good' });
       }
-
-      if (highCount === 0 || lowCount === 0) {
-        score -= 12;
-        tags.push({ label: `全大/全小 (${highCount}:${lowCount})`, tone: 'neutral' });
-      } else {
-        tags.push({ label: `大小 ${highCount}:${lowCount}`, tone: 'good' });
-      }
-
       if (cfg.frontPick === 3) {
         if (digitPattern === '豹子') {
           score -= 22;
@@ -585,8 +667,9 @@ export function analyzeStructure(
       }
       tags.push({ label: `012路 ${mod3.join(':')}`, tone: 'neutral' });
     } else {
-      score = 88;
+      score = 90;
       tags.push({ label: `${digitPattern} · ${betCount} 注`, tone: 'good' });
+      tags.push({ label: `奇偶 ${oddCount}:${evenCount}`, tone: 'neutral' });
     }
 
     return {
@@ -612,11 +695,13 @@ export function analyzeStructure(
 
   // ---------------- KENO (KL8) ----------------
   if (cfg.category === 'keno') {
-    const front = Array.from(new Set(frontNums))
-      .filter((n) => n >= 1 && n <= 80)
+    const danSet = new Set(danF);
+    const tuo = Array.from(new Set(frontNums))
+      .filter((n) => n >= 1 && n <= 80 && !danSet.has(n))
       .sort((a, b) => a - b);
+    const front = Array.from(new Set([...danF, ...tuo])).sort((a, b) => a - b);
     const play = Math.max(1, Math.min(10, options.kl8Play ?? 5));
-    const betCount = calcKl8BetCount(front.length, play);
+    const betCount = calcKl8BetCount(tuo.length, play, danF.length);
     const cost = betCount * cfg.basePrice;
 
     const sum = front.reduce((a, b) => a + b, 0);
@@ -647,39 +732,18 @@ export function analyzeStructure(
     let score = betCount > 0 ? 100 : 0;
     const tags: StructureAnalysis['tags'] = [];
     if (betCount > 0) {
-      const coveredZones = zoneCounts.filter((c) => c > 0).length;
-      const expectedZones = Math.min(4, Math.max(1, Math.ceil(front.length / 2.2)));
-      if (coveredZones >= expectedZones) {
-        tags.push({ label: `四区 ${zoneCounts.join(':')} 分布均衡`, tone: 'good' });
-      } else {
-        score -= 14;
-        tags.push({ label: `四区 ${zoneCounts.join(':')} 较集中`, tone: 'neutral' });
-      }
-
-      if (front.length >= 4) {
-        if (Math.abs(oddCount - evenCount) <= Math.ceil(front.length * 0.4)) {
-          tags.push({ label: `奇偶 ${oddCount}:${evenCount}`, tone: 'good' });
-        } else {
-          score -= 12;
-          tags.push({ label: `奇偶 ${oddCount}:${evenCount} 偏移`, tone: 'warn' });
-        }
-
-        if (Math.abs(highCount - lowCount) <= Math.ceil(front.length * 0.4)) {
-          tags.push({ label: `大小 ${highCount}:${lowCount}`, tone: 'good' });
-        } else {
-          score -= 10;
-          tags.push({ label: `大小 ${highCount}:${lowCount} 偏斜`, tone: 'neutral' });
-        }
-      }
-
-      if (front.length > play) {
+      if (danF.length > 0) {
+        tags.push({
+          label: `选${play}胆拖（${danF.length}胆+${tuo.length}拖 = ${betCount}注）`,
+          tone: 'good',
+        });
+      } else if (front.length > play) {
         tags.push({ label: `选${play}复式（${front.length}码 = ${betCount}注）`, tone: 'good' });
       } else {
         tags.push({ label: `选${play}标准单式`, tone: 'good' });
       }
-      if (repeatFromLatest > 0) {
-        tags.push({ label: `含上期重号 ${repeatFromLatest} 个`, tone: 'neutral' });
-      }
+      tags.push({ label: `四区 ${zoneCounts.join(':')}`, tone: 'neutral' });
+      tags.push({ label: `奇偶 ${oddCount}:${evenCount}`, tone: 'neutral' });
     }
 
     return {
@@ -703,8 +767,16 @@ export function analyzeStructure(
   }
 
   // ---------------- LOTTO (SSQ / DLT) ----------------
-  const front = Array.from(new Set(frontNums)).sort((a, b) => a - b);
-  const back = Array.from(new Set(backNums)).sort((a, b) => a - b);
+  const danFSet = new Set(danF);
+  const danBSet = new Set(danB);
+  const tuoF = Array.from(new Set(frontNums))
+    .filter((n) => !danFSet.has(n))
+    .sort((a, b) => a - b);
+  const tuoB = Array.from(new Set(backNums))
+    .filter((n) => !danBSet.has(n))
+    .sort((a, b) => a - b);
+  const front = Array.from(new Set([...danF, ...tuoF])).sort((a, b) => a - b);
+  const back = Array.from(new Set([...danB, ...tuoB])).sort((a, b) => a - b);
 
   const sum = front.reduce((acc, n) => acc + n, 0);
   const span = front.length >= 2 ? front[front.length - 1] - front[0] : 0;
@@ -736,12 +808,12 @@ export function analyzeStructure(
   }
   const sameTailCount = Array.from(tailBuckets.values()).filter((c) => c >= 2).length;
 
-  const betCount = calcBetCount(game, front.length, back.length);
+  const betCount = calcBetCount(game, tuoF.length, tuoB.length, danF.length, danB.length);
   const cost = betCount * cfg.basePrice;
   const additionalCost = cfg.additionalPrice ? betCount * cfg.additionalPrice : undefined;
 
   let exactHistoryMatch: DrawRecord | null = null;
-  if (front.length === cfg.frontPick && back.length === cfg.backPick) {
+  if (danF.length === 0 && danB.length === 0 && front.length === cfg.frontPick && back.length === cfg.backPick) {
     const fKey = front.join(',');
     const bKey = back.join(',');
     exactHistoryMatch =
@@ -751,7 +823,19 @@ export function analyzeStructure(
   let score = 100;
   const tags: StructureAnalysis['tags'] = [];
 
-  if (front.length === cfg.frontPick) {
+  if (betCount === 0) {
+    score = 0;
+  } else if (danF.length > 0 || danB.length > 0) {
+    score = 92;
+    tags.push({
+      label: `胆拖（${cfg.frontLabel}${danF.length}胆${tuoF.length}拖 · ${cfg.backLabel}${
+        danB.length > 0 ? `${danB.length}胆${tuoB.length}拖` : `${tuoB.length}码`
+      } = ${betCount}注）`,
+      tone: 'good',
+    });
+    tags.push({ label: `奇偶 ${oddCount}:${evenCount}`, tone: 'neutral' });
+    tags.push({ label: `三区 ${zoneCounts.join(':')}`, tone: 'neutral' });
+  } else if (front.length === cfg.frontPick) {
     const [sumMin, sumMax] = cfg.healthySumRange;
     if (sum >= sumMin && sum <= sumMax) {
       tags.push({ label: `和值 ${sum} 居中`, tone: 'good' });
@@ -793,18 +877,9 @@ export function analyzeStructure(
       score -= 14;
       tags.push({ label: `AC值 ${acValue} 偏规整`, tone: 'warn' });
     }
-
-    if (consecutivePairs >= 3) {
-      score -= 12;
-      tags.push({ label: `多组连号 (${consecutivePairs})`, tone: 'warn' });
-    } else if (consecutivePairs >= 1) {
-      tags.push({ label: `含 ${consecutivePairs} 组连号`, tone: 'neutral' });
-    }
-  } else if (front.length > cfg.frontPick) {
-    tags.push({ label: `复式 ${front.length}+${back.length}（${betCount} 注）`, tone: 'good' });
-    score = 88;
   } else {
-    score = 0;
+    tags.push({ label: `复式 ${front.length}+${back.length}（${betCount} 注）`, tone: 'good' });
+    score = 90;
   }
 
   return {

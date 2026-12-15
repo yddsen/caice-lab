@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BookOpenCheck,
@@ -23,7 +23,7 @@ import {
   type JournalEntry,
   type PurchaseMethodTag,
 } from '../lib/journal';
-import { parseTicketLines } from '../lib/picker';
+import { formatTicketString, parseTicketLines } from '../lib/picker';
 import type { DigitPlayMode, DrawRecord, GameType, SavedTicket } from '../types/lottery';
 import { Ball } from './Ball';
 
@@ -52,10 +52,11 @@ export function PurchaseJournalView({
   onUpdateBudget,
   onRefreshGame,
 }: PurchaseJournalViewProps) {
-  const [scopeFilter, setScopeFilter] = useState<'all' | 'current'>('all');
+  // 'all' or specific game ledger filter — defaults to currentGame if user switches header!
+  const [ledgerGameFilter, setLedgerGameFilter] = useState<'all' | GameType>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'pending' | 'won' | 'lost'>('all');
 
-  // Form state
+  // Form state synced cleanly with header game switch
   const [formGame, setFormGame] = useState<GameType>(currentGame);
   const formCfg = GAME_CONFIGS[formGame];
   const formDraws = drawsByGame[formGame] ?? [];
@@ -78,6 +79,35 @@ export function PurchaseJournalView({
   const [budgetDraft, setBudgetDraft] = useState<string>(String(monthlyBudget));
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  // Keep formGame synchronized whenever the user switches the top global game selector!
+  useEffect(() => {
+    setFormGame(currentGame);
+    const d = drawsByGame[currentGame] ?? [];
+    const nextIss = guessNextIssue(d[0]?.issue);
+    setIssueInput(nextIss || d[0]?.issue || '');
+    setFormError(null);
+  }, [currentGame]);
+
+  // Auto-populate issueInput once draws for formGame finish async loading
+  useEffect(() => {
+    if (!issueInput && (suggestedNextIssue || latestIssue)) {
+      setIssueInput(suggestedNextIssue || latestIssue);
+    }
+  }, [issueInput, suggestedNextIssue, latestIssue]);
+
+  const handleSelectLedgerGame = (target: 'all' | GameType) => {
+    setLedgerGameFilter(target);
+    if (target !== 'all') {
+      setFormGame(target);
+      const d = drawsByGame[target] ?? [];
+      const nextIss = guessNextIssue(d[0]?.issue);
+      setIssueInput(nextIss || d[0]?.issue || '');
+      setNumbersText('');
+      setFormError(null);
+      if (d.length === 0) onRefreshGame(target);
+    }
+  };
+
   const handleFormGameChange = (nextGame: GameType) => {
     setFormGame(nextGame);
     const d = drawsByGame[nextGame] ?? [];
@@ -85,23 +115,44 @@ export function PurchaseJournalView({
     setIssueInput(nextIss || d[0]?.issue || '');
     setNumbersText('');
     setFormError(null);
-    if (d.length === 0) {
-      onRefreshGame(nextGame);
-    }
+    if (d.length === 0) onRefreshGame(nextGame);
   };
 
-  // Settle all entries across loaded draws
+  // Settle all entries across all 6 games
   const allSettled = useMemo(
     () => entries.map((e) => settleJournalEntry(e, drawsByGame)),
     [entries, drawsByGame]
   );
 
+  // Per-game ledger stats across ALL 6 games
+  const perGameStats = useMemo(() => {
+    const map = new Map<
+      GameType,
+      { count: number; pending: number; cost: number; prize: number; net: number }
+    >();
+    for (const g of GAME_LIST) {
+      map.set(g, { count: 0, pending: 0, cost: 0, prize: 0, net: 0 });
+    }
+    for (const s of allSettled) {
+      const st = map.get(s.entry.game)!;
+      st.count++;
+      st.cost += s.entry.cost;
+      if (s.status === 'pending') {
+        st.pending++;
+      } else {
+        st.prize = Number((st.prize + s.prizeAmount).toFixed(2));
+        st.net = Number((st.net + s.netProfit).toFixed(2));
+      }
+    }
+    return map;
+  }, [allSettled]);
+
   const scopedSettled = useMemo(
     () =>
-      scopeFilter === 'current'
-        ? allSettled.filter((s) => s.entry.game === currentGame)
-        : allSettled,
-    [allSettled, scopeFilter, currentGame]
+      ledgerGameFilter === 'all'
+        ? allSettled
+        : allSettled.filter((s) => s.entry.game === ledgerGameFilter),
+    [allSettled, ledgerGameFilter]
   );
 
   const visibleSettled = useMemo(
@@ -112,7 +163,6 @@ export function PurchaseJournalView({
     [scopedSettled, statusFilter]
   );
 
-  // Aggregate financial stats
   const summary = useMemo(() => {
     let totalCost = 0;
     let settledCost = 0;
@@ -160,7 +210,6 @@ export function PurchaseJournalView({
     };
   }, [allSettled, scopedSettled]);
 
-  // Method Attribution breakdown (compare your real purchase methods!)
   const methodAttribution = useMemo(() => {
     const map = new Map<
       PurchaseMethodTag,
@@ -184,7 +233,6 @@ export function PurchaseJournalView({
     return Array.from(map.values()).sort((a, b) => b.count - a.count);
   }, [scopedSettled]);
 
-  // Live preview of form numbers cost
   const formPreview = useMemo(() => {
     if (!numbersText.trim()) return null;
     const parsed = parseTicketLines(numbersText, formGame, {
@@ -202,6 +250,8 @@ export function PurchaseJournalView({
         game: formGame,
         front: line.front,
         back: line.back,
+        danFront: line.danFront,
+        danBack: line.danBack,
         positions: line.positions,
         digitMode: formGame === 'pl5' ? 'direct' : digitMode,
         kl8Play: formCfg.category === 'keno' ? kl8Play : undefined,
@@ -232,8 +282,15 @@ export function PurchaseJournalView({
         game: formGame,
         front: line.front,
         back: line.back,
+        danFront: line.danFront,
+        danBack: line.danBack,
         positions: line.positions,
-        digitMode: formCfg.category === 'digits' ? (formGame === 'pl5' ? 'direct' : digitMode) : undefined,
+        digitMode:
+          formCfg.category === 'digits'
+            ? formGame === 'pl5'
+              ? 'direct'
+              : digitMode
+            : undefined,
         kl8Play: formCfg.category === 'keno' ? kl8Play : undefined,
         isAdditional: formGame === 'dlt' ? isAdditional : undefined,
         multiplier,
@@ -245,6 +302,8 @@ export function PurchaseJournalView({
         purchaseDate,
         front: line.front,
         back: line.back,
+        danFront: line.danFront,
+        danBack: line.danBack,
         positions: line.positions,
         digitMode:
           formCfg.category === 'digits'
@@ -271,18 +330,7 @@ export function PurchaseJournalView({
   const importBasketToForm = () => {
     const gameTickets = savedTickets.filter((t) => t.game === formGame);
     if (gameTickets.length === 0) return;
-    const text = gameTickets
-      .map((t) => {
-        if (formCfg.category === 'digits') {
-          if (t.positions && t.positions.some((p) => p.length > 1)) {
-            return t.positions.map((p) => p.join('')).join(' | ');
-          }
-          return t.front.join(' ');
-        }
-        if (formCfg.category === 'keno') return t.front.map(pad2).join(' ');
-        return `${t.front.map(pad2).join(' ')} + ${t.back.map(pad2).join(' ')}`;
-      })
-      .join('\n');
+    const text = gameTickets.map((t) => formatTicketString(formGame, t)).join('\n');
     setNumbersText(text);
     if (gameTickets[0].digitMode) setDigitMode(gameTickets[0].digitMode);
     if (gameTickets[0].kl8Play) setKl8Play(gameTickets[0].kl8Play);
@@ -316,18 +364,89 @@ export function PurchaseJournalView({
     e.target.value = '';
   };
 
-  const budgetRatio = Math.min(100, Math.round((summary.thisMonthCost / Math.max(1, monthlyBudget)) * 100));
+  const budgetRatio = Math.min(
+    100,
+    Math.round((summary.thisMonthCost / Math.max(1, monthlyBudget)) * 100)
+  );
   const isOverBudget = summary.thisMonthCost > monthlyBudget;
   const basketForFormGame = savedTickets.filter((t) => t.game === formGame).length;
 
   return (
     <div className="space-y-6">
+      {/* 6-Game Dedicated Sub-Ledgers Switcher Strip */}
+      <section className="rounded-2xl border border-[#E6E4DD] bg-white p-4 shadow-[0_1px_2px_rgba(20,23,31,0.04)]">
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <div className="text-xs font-bold text-[#14171F]">
+            六大彩种复盘台账总览（点击任一彩种独立记账与复盘）
+          </div>
+          <span className="text-[11px] text-[#757E8F]">
+            全彩种通用：双色球 · 福彩3D · 快乐8 · 大乐透 · 排列3 · 排列5
+          </span>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+          <button
+            type="button"
+            onClick={() => handleSelectLedgerGame('all')}
+            className={`rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+              ledgerGameFilter === 'all'
+                ? 'border-[#14171F] bg-[#14171F] text-white shadow-xs'
+                : 'border-[#E6E4DD] bg-[#FAF9F6] text-[#14171F] hover:border-[#14171F]'
+            }`}
+          >
+            <div className="text-xs font-bold">全部汇总</div>
+            <div
+              className={`mt-1 font-num text-[10px] ${
+                ledgerGameFilter === 'all' ? 'text-[#C9CFD9]' : 'text-[#6E7685]'
+              }`}
+            >
+              {allSettled.length} 笔 · {formatCurrency(allSettled.reduce((a, s) => a + s.entry.cost, 0))}
+            </div>
+          </button>
+
+          {GAME_LIST.map((g) => {
+            const gCfg = GAME_CONFIGS[g];
+            const st = perGameStats.get(g)!;
+            const active = ledgerGameFilter === g;
+            return (
+              <button
+                key={g}
+                type="button"
+                onClick={() => handleSelectLedgerGame(g)}
+                className={`rounded-xl border px-3 py-2 text-left transition cursor-pointer ${
+                  active
+                    ? 'border-[#D92D20] bg-[#FEF3F2] text-[#14171F] shadow-xs ring-1 ring-[#D92D20]/20'
+                    : 'border-[#E6E4DD] bg-[#FAF9F6] text-[#14171F] hover:border-[#14171F]'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-xs font-bold">{gCfg.shortName}</span>
+                  <span className="font-num text-[10px] text-[#757E8F]">{st.count}笔</span>
+                </div>
+                <div className="mt-1 font-num text-[10px] truncate">
+                  {st.count === 0 ? (
+                    <span className="text-[#9BA2B0]">点击记账</span>
+                  ) : st.pending === st.count ? (
+                    <span className="text-amber-700">待开奖 {st.pending}</span>
+                  ) : (
+                    <span className={st.net >= 0 ? 'text-emerald-700 font-semibold' : 'text-[#D92D20]'}>
+                      {st.net >= 0 ? '+' : ''}
+                      {formatCurrency(st.net)}
+                    </span>
+                  )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
       {/* Top KPI & Monthly Budget Guardrail */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
         <div className="lg:col-span-8 grid grid-cols-2 sm:grid-cols-4 gap-3">
           <div className="rounded-2xl border border-[#E6E4DD] bg-white p-4">
             <div className="text-xs text-[#666E7D]">
-              累计总投入（{scopeFilter === 'all' ? '全彩种' : GAME_CONFIGS[currentGame].shortName}）
+              累计总投入（{ledgerGameFilter === 'all' ? '全6彩种' : GAME_CONFIGS[ledgerGameFilter].shortName}）
             </div>
             <div className="mt-1.5 font-num text-xl font-bold text-[#14171F]">
               {formatCurrency(summary.totalCost)}
@@ -373,12 +492,11 @@ export function PurchaseJournalView({
           </div>
         </div>
 
-        {/* Monthly Entertainment Budget Bar */}
         <div className="lg:col-span-4 rounded-2xl border border-[#E6E4DD] bg-white p-4 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-bold text-[#14171F]">
               <Wallet className="h-4 w-4 text-[#1D5FD6]" />
-              本月娱乐预算红线
+              本月全彩种预算红线
             </div>
             {editingBudget ? (
               <div className="flex items-center gap-1">
@@ -418,7 +536,11 @@ export function PurchaseJournalView({
 
           <div className="mt-3">
             <div className="flex items-baseline justify-between font-num text-xs mb-1.5">
-              <span className={isOverBudget ? 'font-bold text-[#D92D20]' : 'font-semibold text-[#14171F]'}>
+              <span
+                className={
+                  isOverBudget ? 'font-bold text-[#D92D20]' : 'font-semibold text-[#14171F]'
+                }
+              >
                 本月已花 {formatCurrency(summary.thisMonthCost)}
               </span>
               <span className="text-[#757E8F]">
@@ -452,7 +574,7 @@ export function PurchaseJournalView({
           <div className="flex items-center gap-2">
             <PlusCircle className="h-4 w-4 text-[#D92D20]" />
             <h2 className="text-base font-bold text-[#14171F]">
-              记一笔今日实买号码（开奖后自动对账复核）
+              记一笔「{formCfg.name}」实买台账（支持单式 / 复式 / 定位 / 胆拖）
             </h2>
           </div>
           {basketForFormGame > 0 && (
@@ -512,7 +634,7 @@ export function PurchaseJournalView({
                 type="text"
                 value={issueInput}
                 onChange={(e) => setIssueInput(e.target.value)}
-                placeholder="如 2026144"
+                placeholder={suggestedNextIssue || '如 2026335'}
                 className="w-full rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-3 py-2 font-num text-[#14171F] focus:border-[#14171F] focus:bg-white focus:outline-none"
               />
             </div>
@@ -528,7 +650,7 @@ export function PurchaseJournalView({
             </label>
 
             <label className="space-y-1">
-              <span className="font-semibold text-[#49505E]">选号方法标签（用于复盘对照）</span>
+              <span className="font-semibold text-[#49505E]">选号方法标签</span>
               <select
                 value={methodTag}
                 onChange={(e) => setMethodTag(e.target.value as PurchaseMethodTag)}
@@ -564,8 +686,8 @@ export function PurchaseJournalView({
                     className="w-full rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2 py-2 text-[#14171F]"
                   >
                     <option value="direct">直选</option>
-                    <option value="group3">组选三</option>
                     <option value="group6">组选六</option>
+                    <option value="group3">组选三</option>
                   </select>
                 </label>
               ) : formCfg.category === 'keno' ? (
@@ -606,7 +728,7 @@ export function PurchaseJournalView({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
             <div className="lg:col-span-7 space-y-1">
               <label className="text-xs font-semibold text-[#49505E]">
-                实买号码（支持每行一注批量录入，支持单式 / 复式 / 定位复式）
+                实买号码（每行一组；胆拖用括号标胆码如 <code className="font-num">(07 15) 17 21 27 30 33 + 14</code> 或 <code className="font-num">(3) 5 7 8 9</code>）
               </label>
               <textarea
                 rows={2}
@@ -615,13 +737,15 @@ export function PurchaseJournalView({
                 placeholder={
                   formCfg.category === 'digits'
                     ? formCfg.frontPick === 3
-                      ? '例如：9 5 3 或定位复式 19 | 5 | 38'
-                      : '例如：7 8 9 1 3'
+                      ? digitMode === 'direct'
+                        ? '直选/定位复式例如：9 5 3 或 19 | 5 | 38'
+                        : '复式或胆拖例如：3 5 7 9（4码复式）或 (3) 5 7 8 9（1胆4拖）'
+                      : '排列5例如：7 8 9 1 3 或定位复式 78 | 8 | 9 | 1 | 34'
                     : formCfg.category === 'keno'
-                      ? '例如：04 05 12 29 33'
+                      ? '快乐8例如：04 05 12 29 33 或胆拖 (04 05) 12 29 33 41 65'
                       : formGame === 'ssq'
-                        ? '例如：07 15 17 21 27 30 + 14'
-                        : '例如：01 04 21 25 28 + 06 10'
+                        ? '双色球例如：07 15 17 21 27 30 + 14 或胆拖 (07 15) 17 21 27 30 33 + 14'
+                        : '大乐透例如：01 04 21 25 28 + 06 10 或胆拖 (01 04) 11 21 25 28 + 06 10'
                 }
                 className="w-full rounded-xl border border-[#DDDAD0] bg-[#FCFBF9] p-3 font-num text-sm text-[#14171F] focus:border-[#14171F] focus:bg-white focus:outline-none"
               />
@@ -636,7 +760,7 @@ export function PurchaseJournalView({
                   type="text"
                   value={note}
                   onChange={(e) => setNote(e.target.value)}
-                  placeholder="例如：看十位对称猜的 / 纯机选不纠结"
+                  placeholder="例如：3D 4码组六复式 / 看十位走势买的"
                   className="w-full rounded-xl border border-[#DDDAD0] bg-[#FCFBF9] px-3 py-2.5 text-xs text-[#14171F] focus:border-[#14171F] focus:bg-white focus:outline-none"
                 />
               </div>
@@ -660,7 +784,7 @@ export function PurchaseJournalView({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-[#D92D20] px-4 py-2 text-xs font-semibold text-white transition hover:bg-[#B42318] cursor-pointer"
                 >
                   <PlusCircle className="h-3.5 w-3.5" />
-                  写入复盘账本
+                  写入复盘台账
                 </button>
               </div>
             </div>
@@ -675,13 +799,13 @@ export function PurchaseJournalView({
         </form>
       </section>
 
-      {/* Method Attribution Review (if any settled records exist) */}
+      {/* Method Attribution Review */}
       {methodAttribution.length > 0 && (
         <section className="rounded-2xl border border-[#E6E4DD] bg-white p-5 shadow-[0_1px_2px_rgba(20,23,31,0.04)]">
           <h3 className="text-sm font-bold text-[#14171F] mb-3">
             我的选号方法实盘复盘对照（仅统计已开奖记录）
           </h3>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2.5">
             {methodAttribution.map((m) => {
               const roi = m.cost > 0 ? ((m.prize - m.cost) / m.cost) * 100 : 0;
               return (
@@ -719,30 +843,11 @@ export function PurchaseJournalView({
           <div className="flex flex-wrap items-center gap-2">
             <BookOpenCheck className="h-4 w-4 text-[#1D5FD6]" />
             <h3 className="text-base font-bold text-[#14171F]">
-              购彩记录与自动开奖复核（{visibleSettled.length} 笔）
+              {ledgerGameFilter === 'all'
+                ? '全彩种购彩复盘台账'
+                : `${GAME_CONFIGS[ledgerGameFilter].name} · 复盘台账`}
+              （{visibleSettled.length} 笔）
             </h3>
-            <div className="inline-flex rounded-lg bg-[#F4F3EE] p-0.5 text-xs">
-              <button
-                type="button"
-                onClick={() => setScopeFilter('all')}
-                className={`rounded-md px-2 py-1 font-medium cursor-pointer ${
-                  scopeFilter === 'all' ? 'bg-white text-[#14171F] shadow-2xs' : 'text-[#666E7D]'
-                }`}
-              >
-                全部彩种
-              </button>
-              <button
-                type="button"
-                onClick={() => setScopeFilter('current')}
-                className={`rounded-md px-2 py-1 font-medium cursor-pointer ${
-                  scopeFilter === 'current'
-                    ? 'bg-white text-[#14171F] shadow-2xs'
-                    : 'text-[#666E7D]'
-                }`}
-              >
-                仅{GAME_CONFIGS[currentGame].shortName}
-              </button>
-            </div>
             <div className="inline-flex rounded-lg bg-[#F4F3EE] p-0.5 text-xs">
               {(
                 [
@@ -819,9 +924,12 @@ export function PurchaseJournalView({
 
         {visibleSettled.length === 0 ? (
           <div className="p-10 text-center space-y-1.5">
-            <p className="text-sm font-medium text-[#454C59]">暂无符合条件的购彩复盘记录</p>
+            <p className="text-sm font-medium text-[#454C59]">
+              当前{ledgerGameFilter === 'all' ? '' : GAME_CONFIGS[ledgerGameFilter].shortName}
+              复盘台账暂无记录
+            </p>
             <p className="text-xs text-[#7B8392]">
-              在上方填写你实际购买的号码与期号，开奖后点击右上角「同步开奖」即可自动核对中奖并统计真实盈亏。
+              可在上方手动录入，或在「智能选号」任一彩种生成方案后点「记入复盘账本」，开奖后自动核对盈亏。
             </p>
           </div>
         ) : (
@@ -834,6 +942,7 @@ export function PurchaseJournalView({
               const isL = eCfg.category === 'lotto';
               const fHit = new Set(checkResult?.frontHits ?? []);
               const bHit = new Set(checkResult?.backHits ?? []);
+              const hasDan = Boolean(entry.danFront?.length || entry.danBack?.length);
 
               return (
                 <div
@@ -854,6 +963,11 @@ export function PurchaseJournalView({
                       <span className="rounded-md bg-[#F4F3EE] px-2 py-0.5 text-[11px] text-[#49505E]">
                         {entry.methodTag}
                       </span>
+                      {hasDan && (
+                        <span className="rounded-md bg-amber-50 border border-amber-200 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                          胆拖
+                        </span>
+                      )}
                       {entry.kl8Play && (
                         <span className="rounded-md bg-[#FEF3F2] px-1.5 py-0.5 text-[11px] font-semibold text-[#B42318]">
                           选{entry.kl8Play}
@@ -890,7 +1004,6 @@ export function PurchaseJournalView({
                       )}
                     </div>
 
-                    {/* User's bought balls */}
                     <div className="flex flex-wrap items-center gap-1.5">
                       {isE && entry.positions && entry.positions.some((p) => p.length > 1) ? (
                         entry.positions.map((slot, pIdx) => (
@@ -907,6 +1020,21 @@ export function PurchaseJournalView({
                         ))
                       ) : (
                         <>
+                          {(entry.danFront ?? []).map((n) => (
+                            <Ball
+                              key={`jdf-${n}`}
+                              num={n}
+                              zone="front"
+                              size="xs"
+                              digit={isE}
+                              locked
+                              hit={status !== 'pending' && fHit.has(n)}
+                              dimmed={status !== 'pending' && !fHit.has(n)}
+                            />
+                          ))}
+                          {entry.danFront && entry.danFront.length > 0 && (
+                            <span className="text-[10px] font-bold text-amber-700">拖</span>
+                          )}
                           {entry.front.map((n, bIdx) => (
                             <Ball
                               key={`jf-${bIdx}-${n}`}
@@ -931,6 +1059,17 @@ export function PurchaseJournalView({
                           {isL && (
                             <>
                               <span className="text-xs text-[#C4C0B5]">+</span>
+                              {(entry.danBack ?? []).map((n) => (
+                                <Ball
+                                  key={`jdb-${n}`}
+                                  num={n}
+                                  zone="back"
+                                  size="xs"
+                                  locked
+                                  hit={status !== 'pending' && bHit.has(n)}
+                                  dimmed={status !== 'pending' && !bHit.has(n)}
+                                />
+                              ))}
                               {entry.back.map((n) => (
                                 <Ball
                                   key={`jb-${n}`}
@@ -948,7 +1087,10 @@ export function PurchaseJournalView({
 
                       {draw && (
                         <span className="ml-2 text-[11px] font-num text-[#7B8392]">
-                          开奖：{isK ? `${draw.front.slice(0, 6).map(pad2).join(' ')}…（20码）` : draw.front.map((n) => (isE ? String(n) : pad2(n))).join(' ')}
+                          开奖：
+                          {isK
+                            ? `${draw.front.slice(0, 6).map(pad2).join(' ')}…（20码）`
+                            : draw.front.map((n) => (isE ? String(n) : pad2(n))).join(' ')}
                           {isL ? ` + ${draw.back.map(pad2).join(' ')}` : ''}
                         </span>
                       )}
@@ -973,7 +1115,6 @@ export function PurchaseJournalView({
                     )}
                   </div>
 
-                  {/* Right financials & delete */}
                   <div className="flex items-center justify-between lg:justify-end gap-4 shrink-0">
                     <div className="text-left lg:text-right font-num">
                       <div className="text-[11px] text-[#757E8F]">

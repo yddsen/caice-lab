@@ -14,7 +14,7 @@ export type DigitPlayMode = 'direct' | 'group3' | 'group6';
 
 export interface PrizeTierRecord {
   level: number;
-  code?: string; // e.g. 'x10z9' for KL8, 'direct' / 'group3' / 'group6' for 3D/PL3
+  code?: string;
   name: string;
   count: number;
   amount: number;
@@ -27,13 +27,7 @@ export interface DrawRecord {
   issue: string;
   date: string;
   weekday: string;
-  /**
-   * - lotto (SSQ/DLT): sorted ascending red/front balls
-   * - digits (FC3D/PL3/PL5): POSITIONAL ordered digits (0..9, repeats allowed! DO NOT SORT)
-   * - keno (KL8): 20 sorted ascending balls (1..80)
-   */
   front: number[];
-  /** Only used by lotto (SSQ/DLT); empty array for digits & keno */
   back: number[];
   sales: number;
   pool: number;
@@ -57,15 +51,18 @@ export interface SavedTicket {
   id: string;
   game: GameType;
   /**
-   * - lotto / keno: selected front balls
-   * - digits direct: flat positional single ticket (length 3 or 5)
-   * - digits group3/group6: selected digits (unordered)
+   * - Standard/复式: selected front balls (or flat direct digits)
+   * - 胆拖: 拖码 (drag balls); bankers live in `danFront`
    */
   front: number[];
+  /** Standard/复式 back balls, or 拖码 for DLT back when `danBack` is set */
   back: number[];
-  /** Optional multi-digit per position for digits 定位复式 */
+  /** Banker balls (胆码) for front zone / 3D&PL3 group / KL8 */
+  danFront?: number[];
+  /** Banker balls (后区胆码) for DLT back zone */
+  danBack?: number[];
+  /** Multi-digit per position for digits 定位复式 */
   positions?: number[][];
-  /** Play mode: 'direct' | 'group3' | 'group6' for 3D/PL3, or 1..10 for KL8 选N */
   digitMode?: DigitPlayMode;
   kl8Play?: number;
   strategy?: string;
@@ -85,17 +82,17 @@ export interface GameConfig {
   badge: string;
   issuer: string;
   schedule: string;
-  drawDays: number[]; // JS getDay(): 0=Sun..6=Sat
+  drawDays: number[];
   drawHour: number;
   drawMinute: number;
   frontLabel: string;
   backLabel: string;
-  frontMin: number; // 1 for lotto/keno, 0 for digits
-  frontMax: number; // 33 / 35 / 9 / 80
-  frontPick: number; // 6 / 5 / 3 / 5 / 20 (draw count)
-  backMax: number; // 16 / 12 / 0
-  backPick: number; // 1 / 2 / 0
-  positionLabels?: string[]; // ['百位','十位','个位'] or ['万位','千位','百位','十位','个位']
+  frontMin: number;
+  frontMax: number;
+  frontPick: number;
+  backMax: number;
+  backPick: number;
+  positionLabels?: string[];
   zones: [number, number][];
   healthySumRange: [number, number];
   healthySpanRange: [number, number];
@@ -128,7 +125,7 @@ export interface StructureAnalysis {
   consecutivePairs: number;
   repeatFromLatest: number;
   sameTailCount: number;
-  digitPattern?: string; // e.g. '组六' | '组三' | '豹子' | '五星形态'
+  digitPattern?: string;
   betCount: number;
   cost: number;
   additionalCost?: number;
@@ -150,7 +147,6 @@ export interface TicketCheckResult {
   draw: DrawRecord;
   frontHits: number[];
   backHits: number[];
-  /** For digits direct mode: boolean per position */
   positionHits?: boolean[];
   betCount: number;
   cost: number;

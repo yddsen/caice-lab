@@ -16,11 +16,11 @@ import {
   formatCurrency,
   GAME_CONFIGS,
   KL8_RULE_TABLE,
-  pad2,
   PL5_RULE_TABLE,
   SSQ_RULE_TABLE,
 } from '../lib/games';
 import { checkTicketAgainstDraw } from '../lib/math';
+import { formatTicketString } from '../lib/picker';
 import type { DataSource, DrawRecord, GameType, SavedTicket } from '../types/lottery';
 import { Ball } from './Ball';
 import type { CheckerSendInput } from './SmartPickerView';
@@ -58,19 +58,7 @@ export function BasketAndRulesView({
   const handleCopyAll = () => {
     if (gameTickets.length === 0) return;
     const text = gameTickets
-      .map((t, idx) => {
-        if (isDigits) {
-          const val =
-            t.positions && t.positions.some((p) => p.length > 1)
-              ? t.positions.map((p) => p.join('')).join(' | ')
-              : t.front.join(' ');
-          return `${idx + 1}. ${val}`;
-        }
-        if (isKeno) {
-          return `${idx + 1}. [选${t.kl8Play ?? t.front.length}] ${t.front.map(pad2).join(' ')}`;
-        }
-        return `${idx + 1}. ${t.front.map(pad2).join(' ')} + ${t.back.map(pad2).join(' ')}`;
-      })
+      .map((t, idx) => `${idx + 1}. ${formatTicketString(game, t)}`)
       .join('\n');
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedAll(true);
@@ -145,6 +133,8 @@ export function BasketAndRulesView({
                 ? checkTicketAgainstDraw(game, ticket.front, ticket.back, latestDraw, {
                     digitMode: ticket.digitMode,
                     positions: ticket.positions,
+                    danFront: ticket.danFront,
+                    danBack: ticket.danBack,
                     kl8Play: ticket.kl8Play,
                   })
                 : null;
@@ -217,6 +207,20 @@ export function BasketAndRulesView({
                       </div>
                     ) : (
                       <div className="flex flex-wrap items-center gap-1.5">
+                        {(ticket.danFront ?? []).map((n) => (
+                          <Ball
+                            key={`tdf-${n}`}
+                            num={n}
+                            zone="front"
+                            size="sm"
+                            digit={isDigits}
+                            locked
+                            hit={fHit.has(n)}
+                          />
+                        ))}
+                        {ticket.danFront && ticket.danFront.length > 0 && (
+                          <span className="text-[10px] font-bold text-amber-700">拖</span>
+                        )}
                         {ticket.front.map((n, bIdx) => (
                           <Ball
                             key={`tf-${bIdx}-${n}`}
@@ -234,6 +238,9 @@ export function BasketAndRulesView({
                         {isLotto && (
                           <>
                             <span className="mx-0.5 text-[#C4C0B5]">+</span>
+                            {(ticket.danBack ?? []).map((n) => (
+                              <Ball key={`tdb-${n}`} num={n} zone="back" size="sm" locked hit={bHit.has(n)} />
+                            ))}
                             {ticket.back.map((n) => (
                               <Ball
                                 key={`tb-${n}`}
@@ -256,6 +263,8 @@ export function BasketAndRulesView({
                         onSendToChecker({
                           front: ticket.front,
                           back: ticket.back,
+                          danFront: ticket.danFront,
+                          danBack: ticket.danBack,
                           positions: ticket.positions,
                           digitMode: ticket.digitMode,
                           kl8Play: ticket.kl8Play,

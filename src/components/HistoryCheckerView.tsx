@@ -11,13 +11,15 @@ import {
 } from 'lucide-react';
 import { formatCurrency, GAME_CONFIGS, pad2 } from '../lib/games';
 import { checkTicketAgainstDraw } from '../lib/math';
-import { parseTicketLines } from '../lib/picker';
+import { formatTicketString, parseTicketLines } from '../lib/picker';
 import type { DigitPlayMode, DrawRecord, GameType, SavedTicket } from '../types/lottery';
 import { Ball } from './Ball';
 
 export interface CheckerExternalPayload {
   front: number[];
   back: number[];
+  danFront?: number[];
+  danBack?: number[];
   positions?: number[][];
   digitMode?: DigitPlayMode;
   kl8Play?: number;
@@ -110,27 +112,9 @@ export function HistoryCheckerView({
       setMode(initialPayload.mode);
       if (initialPayload.digitMode) setDigitMode(initialPayload.digitMode);
       if (initialPayload.kl8Play) setKl8Play(initialPayload.kl8Play);
-
-      if (isDigits) {
-        if (
-          initialPayload.positions &&
-          initialPayload.positions.some((p) => p.length > 1)
-        ) {
-          setInputText(initialPayload.positions.map((p) => p.join('')).join(' | '));
-        } else {
-          setInputText(initialPayload.front.join(' '));
-        }
-      } else if (isKeno) {
-        setInputText(initialPayload.front.map(pad2).join(' '));
-      } else {
-        setInputText(
-          `${initialPayload.front.map(pad2).join(' ')} + ${initialPayload.back
-            .map(pad2)
-            .join(' ')}`
-        );
-      }
+      setInputText(formatTicketString(game, initialPayload));
     }
-  }, [initialPayload, isDigits, isKeno]);
+  }, [initialPayload, game]);
 
   const targetDraw = useMemo(
     () => draws.find((d) => d.issue === selectedIssue) ?? draws[0],
@@ -154,6 +138,8 @@ export function HistoryCheckerView({
         isAdditional,
         digitMode: effectiveDigitMode,
         positions: line.positions,
+        danFront: line.danFront,
+        danBack: line.danBack,
         isExactGroup3Single: line.isExactGroup3Single,
         kl8Play,
       });
@@ -206,6 +192,8 @@ export function HistoryCheckerView({
           isAdditional,
           digitMode: effectiveDigitMode,
           positions: firstValidLine.positions,
+          danFront: firstValidLine.danFront,
+          danBack: firstValidLine.danBack,
           isExactGroup3Single: firstValidLine.isExactGroup3Single,
           kl8Play,
         }
@@ -272,19 +260,7 @@ export function HistoryCheckerView({
   const importFromBasket = () => {
     const gameTickets = savedTickets.filter((t) => t.game === game);
     if (gameTickets.length === 0) return;
-    const text = gameTickets
-      .map((t) => {
-        if (isDigits) {
-          if (t.positions && t.positions.some((p) => p.length > 1)) {
-            return t.positions.map((p) => p.join('')).join(' | ');
-          }
-          return t.front.join(' ');
-        }
-        if (isKeno) return t.front.map(pad2).join(' ');
-        return `${t.front.map(pad2).join(' ')} + ${t.back.map(pad2).join(' ')}`;
-      })
-      .join('\n');
-    setInputText(text);
+    setInputText(gameTickets.map((t) => formatTicketString(game, t)).join('\n'));
   };
 
   const gameBasketCount = savedTickets.filter((t) => t.game === game).length;
@@ -635,6 +611,21 @@ export function HistoryCheckerView({
                           </div>
                         ) : (
                           <div className="flex flex-wrap items-center gap-1.5">
+                            {(line.danFront ?? []).map((n) => (
+                              <Ball
+                                key={`cdf-${n}`}
+                                num={n}
+                                zone="front"
+                                size="sm"
+                                digit={isDigits}
+                                locked
+                                hit={frontHitSet.has(n)}
+                                dimmed={!frontHitSet.has(n)}
+                              />
+                            ))}
+                            {line.danFront && line.danFront.length > 0 && (
+                              <span className="text-[10px] font-bold text-amber-700">拖</span>
+                            )}
                             {line.front.map((n, bIdx) => (
                               <Ball
                                 key={`cf-${bIdx}-${n}`}
@@ -649,6 +640,17 @@ export function HistoryCheckerView({
                             {isLotto && (
                               <>
                                 <span className="mx-0.5 text-[#C4C0B5]">+</span>
+                                {(line.danBack ?? []).map((n) => (
+                                  <Ball
+                                    key={`cdb-${n}`}
+                                    num={n}
+                                    zone="back"
+                                    size="sm"
+                                    locked
+                                    hit={backHitSet.has(n)}
+                                    dimmed={!backHitSet.has(n)}
+                                  />
+                                ))}
                                 {line.back.map((n) => (
                                   <Ball
                                     key={`cb-${n}`}
