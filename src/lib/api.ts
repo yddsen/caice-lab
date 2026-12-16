@@ -5,12 +5,13 @@ export async function fetchDraws(
   options: { limit?: number; refresh?: boolean } = {}
 ): Promise<DrawsPayload> {
   const limit = options.limit ?? 200;
-  const refreshParam = options.refresh ? '&refresh=1' : '';
+  const bust = options.refresh ? `&refresh=1&_t=${Date.now()}` : '';
 
-  // Try Cloudflare Pages Function endpoint first
+  // Try Cloudflare Pages Function endpoint first (Lecai 17500 primary -> Official -> Snapshot)
   try {
-    const res = await fetch(`/api/draws?game=${game}&limit=${limit}${refreshParam}`, {
+    const res = await fetch(`/api/draws?game=${game}&limit=${limit}${bust}`, {
       headers: { Accept: 'application/json' },
+      cache: options.refresh ? 'no-store' : 'default',
     });
     if (res.ok) {
       const contentType = res.headers.get('content-type') || '';
@@ -25,7 +26,10 @@ export async function fetchDraws(
     // Fall back to bundled static snapshot (e.g. during plain Vite dev without Wrangler)
   }
 
-  const snapRes = await fetch(`/data/${game}.json`);
+  const snapUrl = options.refresh ? `/data/${game}.json?t=${Date.now()}` : `/data/${game}.json`;
+  const snapRes = await fetch(snapUrl, {
+    cache: options.refresh ? 'no-store' : 'default',
+  });
   if (!snapRes.ok) {
     throw new Error(`无法加载 ${game.toUpperCase()} 开奖数据（HTTP ${snapRes.status}）`);
   }
@@ -33,6 +37,7 @@ export async function fetchDraws(
   return {
     ...snap,
     source: 'snapshot',
+    upstream: snap.upstream ?? 'snapshot',
     draws: snap.draws.slice(0, limit),
     total: Math.min(snap.draws.length, limit),
   };

@@ -1,5 +1,19 @@
-import { Award, CalendarClock, Flame, Sparkles, TrendingUp } from 'lucide-react';
-import { formatCurrency, formatWanYi, GAME_CONFIGS, getNextDrawSummary } from '../lib/games';
+import {
+  Award,
+  CalendarClock,
+  Flame,
+  PenLine,
+  RefreshCw,
+  Sparkles,
+  TrendingUp,
+} from 'lucide-react';
+import {
+  formatCurrency,
+  formatWanYi,
+  GAME_CONFIGS,
+  getNextDrawSummary,
+  isLatestDrawBehindSchedule,
+} from '../lib/games';
 import { classifyDigit3Pattern } from '../lib/math';
 import type { DrawRecord, GameType } from '../types/lottery';
 import { Ball } from './Ball';
@@ -7,16 +21,25 @@ import { Ball } from './Ball';
 interface LatestDrawHeroProps {
   game: GameType;
   latestDraw: DrawRecord | undefined;
+  refreshing?: boolean;
   onQuickCheckLatest: () => void;
+  onManualRefresh?: () => void;
+  onOpenManualModal?: () => void;
 }
 
 export function LatestDrawHero({
   game,
   latestDraw,
+  refreshing = false,
   onQuickCheckLatest,
+  onManualRefresh,
+  onOpenManualModal,
 }: LatestDrawHeroProps) {
   const cfg = GAME_CONFIGS[game];
   const nextDrawText = getNextDrawSummary(game);
+  const behindSchedule = latestDraw
+    ? isLatestDrawBehindSchedule(game, latestDraw.date)
+    : false;
 
   if (!latestDraw) {
     return (
@@ -68,6 +91,28 @@ export function LatestDrawHero({
               <CalendarClock className="h-3 w-3 text-[#757E8F]" />
               下期：{nextDrawText}
             </span>
+            {latestDraw.isManual && (
+              <button
+                type="button"
+                onClick={onOpenManualModal}
+                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-800 border border-amber-300 hover:bg-amber-100 cursor-pointer"
+                title="点击管理本机补录记录"
+              >
+                <PenLine className="h-3 w-3" />
+                手动补录
+              </button>
+            )}
+            {behindSchedule && onManualRefresh && (
+              <button
+                type="button"
+                disabled={refreshing}
+                onClick={onManualRefresh}
+                className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-semibold text-amber-900 border border-amber-300 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+              >
+                <RefreshCw className={`h-3 w-3 ${refreshing ? 'animate-spin' : ''}`} />
+                已过22:00 · 点此更新今日开奖
+              </button>
+            )}
             {isDltPoolBoosted && (
               <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2.5 py-0.5 font-medium text-amber-800 border border-amber-200">
                 <Flame className="h-3 w-3 text-amber-600" />

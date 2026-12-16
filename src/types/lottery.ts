@@ -34,15 +34,19 @@ export interface DrawRecord {
   ruleVersion: RuleVersion;
   prizes: PrizeTierRecord[];
   note?: string;
+  isManual?: boolean;
 }
 
 export type DataSource = 'live' | 'edge-cache' | 'kv-cache' | 'snapshot';
+export type UpstreamProvider = '17500' | 'official' | 'snapshot';
 
 export interface DrawsPayload {
   game: GameType;
   source: DataSource;
+  upstream?: UpstreamProvider;
   updatedAt: string;
   colo?: string;
+  fallbackReason?: string;
   total: number;
   draws: DrawRecord[];
 }

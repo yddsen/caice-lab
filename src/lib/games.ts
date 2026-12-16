@@ -361,12 +361,54 @@ export function formatTimeAgo(iso: string): string {
   return iso.slice(0, 10);
 }
 
+export function getBeijingNow(): {
+  dateStr: string;
+  dayOfWeek: number;
+  hour: number;
+  minute: number;
+} {
+  const bjt = new Date(Date.now() + 8 * 3600 * 1000);
+  const y = bjt.getUTCFullYear();
+  const m = pad2(bjt.getUTCMonth() + 1);
+  const d = pad2(bjt.getUTCDate());
+  return {
+    dateStr: `${y}-${m}-${d}`,
+    dayOfWeek: bjt.getUTCDay(),
+    hour: bjt.getUTCHours(),
+    minute: bjt.getUTCMinutes(),
+  };
+}
+
+/**
+ * Returns the latest draw date (YYYY-MM-DD in Beijing Time) expected to be published
+ * once Beijing Time passes 22:00 on a draw day.
+ */
+export function getExpectedLatestDrawDate(game: GameType): string {
+  const cfg = GAME_CONFIGS[game];
+  const nowBjt = new Date(Date.now() + 8 * 3600 * 1000);
+  const hour = nowBjt.getUTCHours();
+
+  for (let back = 0; back <= 7; back++) {
+    const dt = new Date(nowBjt.getTime() - back * 86400 * 1000);
+    const dow = dt.getUTCDay();
+    if (!cfg.drawDays.includes(dow)) continue;
+    // Today's draw is expected once Beijing time reaches 22:00
+    if (back === 0 && hour < 22) continue;
+    return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`;
+  }
+  return '';
+}
+
+export function isLatestDrawBehindSchedule(game: GameType, latestDate?: string): boolean {
+  const expected = getExpectedLatestDrawDate(game);
+  if (!expected) return false;
+  if (!latestDate) return true;
+  return latestDate < expected;
+}
+
 export function getNextDrawSummary(game: GameType): string {
   const cfg = GAME_CONFIGS[game];
-  const now = new Date();
-  const todayDay = now.getDay();
-  const hour = now.getHours();
-  const minute = now.getMinutes();
+  const { dayOfWeek: todayDay, hour, minute } = getBeijingNow();
 
   for (let offset = 0; offset <= 7; offset++) {
     const candidateDay = (todayDay + offset) % 7;

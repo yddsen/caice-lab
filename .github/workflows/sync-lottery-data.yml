@@ -1,9 +1,11 @@
-name: Sync Official Lottery Draws
+name: Sync Lottery Draws (Lecai 17500)
 
 on:
   schedule:
-    # 北京时间 22:15 (UTC 14:15) 每日自动同步，覆盖双色球/大乐透/福彩3D/快乐8/排列3/排列5
-    - cron: '15 14 * * *'
+    # 北京时间 22:00 (UTC 14:00) 每日自动同步六大彩种最新开奖（主源：乐彩网 data.17500.cn，官方接口备份）
+    - cron: '0 14 * * *'
+    # 北京时间 22:30 (UTC 14:30) 保险补跑：若 22:00 尚有彩种未出公告则自动补齐；无变更则自动跳过不提交
+    - cron: '30 14 * * *'
   workflow_dispatch:
 
 permissions:
@@ -21,7 +23,7 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Fetch latest 200 draws for all 6 games
+      - name: Fetch latest 200 draws for all 6 games from Lecai 17500
         run: node scripts/sync-data.mjs
 
       - name: Commit updated snapshots if changed
@@ -30,7 +32,7 @@ jobs:
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add public/data/*.json
           if ! git diff --cached --quiet; then
-            git commit -m "chore(data): auto-sync latest official lottery draws"
+            git commit -m "chore(data): daily 22:00 auto-sync lottery draws via 17500.cn"
             git push
           else
             echo "No new draws to commit."

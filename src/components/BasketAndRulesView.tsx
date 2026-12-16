@@ -21,7 +21,13 @@ import {
 } from '../lib/games';
 import { checkTicketAgainstDraw } from '../lib/math';
 import { formatTicketString } from '../lib/picker';
-import type { DataSource, DrawRecord, GameType, SavedTicket } from '../types/lottery';
+import type {
+  DataSource,
+  DrawRecord,
+  GameType,
+  SavedTicket,
+  UpstreamProvider,
+} from '../types/lottery';
 import { Ball } from './Ball';
 import type { CheckerSendInput } from './SmartPickerView';
 
@@ -30,6 +36,7 @@ interface BasketAndRulesViewProps {
   draws: DrawRecord[];
   savedTickets: SavedTicket[];
   dataSource: DataSource;
+  upstream?: UpstreamProvider;
   edgeColo?: string;
   onDeleteTicket: (id: string) => void;
   onClearGameTickets: () => void;
@@ -41,6 +48,7 @@ export function BasketAndRulesView({
   draws,
   savedTickets,
   dataSource,
+  upstream,
   edgeColo,
   onDeleteTicket,
   onClearGameTickets,
@@ -376,7 +384,13 @@ export function BasketAndRulesView({
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#757E8F]">当前数据源</span>
-                  <span className="font-num font-semibold text-emerald-700">{dataSource}</span>
+                  <span className="font-num font-semibold text-emerald-700">
+                    {upstream === '17500'
+                      ? `乐彩网 17500 (${dataSource})`
+                      : upstream === 'official'
+                        ? `官方接口 (${dataSource})`
+                        : dataSource}
+                  </span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#757E8F]">边缘节点</span>
@@ -395,15 +409,15 @@ export function BasketAndRulesView({
                 <li className="flex gap-2">
                   <span className="font-num font-bold text-[#F38020]">02</span>
                   <span>
-                    <strong className="text-[#14171F]">三层高可用数据管道：</strong>
-                    Edge Cache（10 分钟）→ 福彩/体彩官方直连 → CDN 200 期快照自动兜底。
+                    <strong className="text-[#14171F]">多源高可用防限流管道：</strong>
+                    主接乐彩网（data.17500.cn）直连 + 官方接口自动备份 + CDN 200 期快照与本地手动补录兜底。
                   </span>
                 </li>
                 <li className="flex gap-2">
                   <span className="font-num font-bold text-[#F38020]">03</span>
                   <span>
-                    <strong className="text-[#14171F]">每日自动同步全部 6 彩种：</strong>
-                    GitHub Actions 每晚 22:15 同步双色球、3D、快乐8、大乐透、排3、排5。
+                    <strong className="text-[#14171F]">每日 22:00 自动更新 + 保险手动强刷：</strong>
+                    每晚 22:00（22:30 补跑）自动同步全部 6 彩种；点击顶部「手动更新」可随时穿透缓存拉取最新期。
                   </span>
                 </li>
               </ul>
