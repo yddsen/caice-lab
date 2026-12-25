@@ -1,13 +1,20 @@
 import type {
-  BallStat,
   DigitPlayMode,
   DrawRecord,
   GameType,
   PickerStrategy,
+  SixMethodId,
 } from '../types/lottery';
 import { formatBallNumber, GAME_CONFIGS, pad2 } from './games';
 import { analyzeStructure, classifyDigit3Pattern } from './math';
-import { computeStatsSummary } from './stats';
+import {
+  ALL_SIX_METHODS,
+  analyzeSixMethods,
+  scoreCandidateBySixMethods,
+  scoreMapToWeights,
+  SIX_METHOD_METAS,
+  SIX_METHOD_WINDOW,
+} from './sixMethods';
 
 export interface StrategyMeta {
   id: PickerStrategy;
@@ -18,34 +25,24 @@ export interface StrategyMeta {
 
 export const PICKER_STRATEGIES: StrategyMeta[] = [
   {
+    id: 'fusion80',
+    name: '六法综合融合',
+    tagline: '近80期 · 六维规律协同打分优选',
+    description:
+      '基于近 80 期开奖数据，将周期、距离、数字状态转移、中间数值、数差与大小号排列 6 大规律融合评分（支持自定义勾选任意几种方法），兼顾单号权重与整组结构拟合。',
+  },
+  ...SIX_METHOD_METAS.map((m) => ({
+    id: m.id as PickerStrategy,
+    name: m.name,
+    tagline: m.tagline,
+    description: m.description,
+  })),
+  {
     id: 'random',
-    name: '真随机机选',
-    tagline: 'CSPRNG 密码学均匀抽样',
-    description: '调用浏览器 crypto.getRandomValues 真随机熵源，每个号码等概率抽样，与官方摇奖机理论分布一致。',
-  },
-  {
-    id: 'structured',
-    name: '结构优选',
-    tagline: '和值 / 奇偶 / 分区形态居中过滤',
-    description: '先随机采样再过滤极端形态，倾向保留和值居中、奇偶与分区均衡且形态自然的组合。',
-  },
-  {
-    id: 'balanced',
-    name: '冷热均衡',
-    tagline: '热号趋势 + 冷号回补混合权重',
-    description: '结合近 50 期出现频率与当前遗漏期数，将高频热号与高遗漏冷号按均衡比例混合抽样。',
-  },
-  {
-    id: 'hot',
-    name: '热号追随',
-    tagline: '偏好近期高频活跃号码',
-    description: '按近 50 期出现频次加权抽样，高频号码权重更高（纯统计偏好，不改变单期独立开奖概率）。',
-  },
-  {
-    id: 'cold',
-    name: '遗漏回补',
-    tagline: '偏好长遗漏未开号码',
-    description: '按当前遗漏期数加权抽样，适合希望覆盖冷门遗漏区间的选号风格。',
+    name: '真随机基准',
+    tagline: 'CSPRNG 等概率均匀抽样对照',
+    description:
+      '调用浏览器 crypto.getRandomValues 密码学真随机熵源，每个号码等概率抽样，适合作为 6 法规律的对比基准。',
   },
 ];
 
@@ -84,34 +81,17 @@ function weightedSampleWithoutReplacement(
   return picked.sort((a, b) => a - b);
 }
 
-function buildWeights(stats: BallStat[], strategy: PickerStrategy): Map<number, number> {
-  const map = new Map<number, number>();
-  if (strategy === 'random' || strategy === 'structured' || stats.length === 0) {
-    for (const s of stats) map.set(s.num, 1);
-    return map;
-  }
-
-  const maxCount = Math.max(1, ...stats.map((s) => s.count));
-  const maxOmit = Math.max(1, ...stats.map((s) => s.currentOmission));
-
-  for (const s of stats) {
-    const hotNorm = s.count / maxCount;
-    const coldNorm = s.currentOmission / maxOmit;
-    if (strategy === 'hot') {
-      map.set(s.num, 0.35 + hotNorm * 2.4);
-    } else if (strategy === 'cold') {
-      map.set(s.num, 0.35 + coldNorm * 2.4);
-    } else {
-      const extremity = Math.abs(hotNorm - 0.5) + coldNorm * 0.5;
-      map.set(s.num, 0.7 + extremity * 1.1);
-    }
-  }
-  return map;
+function uniformWeights(minNum: number, maxNum: number): Map<number, number> {
+  const m = new Map<number, number>();
+  for (let n = minNum; n <= maxNum; n++) m.set(n, 1);
+  return m;
 }
 
 export interface GenerateOptions {
   strategy: PickerStrategy;
   count: number;
+  /** Optional subset of the 6 methods when strategy === 'fusion80' */
+  enabledMethods?: SixMethodId[];
   frontCount?: number;
   backCount?: number;
   lockedFront?: number[];
@@ -144,6 +124,8 @@ export interface GeneratedTicket {
   digitMode?: DigitPlayMode;
   kl8Play?: number;
   score: number;
+  sixMethodScore?: number;
+  matchedRules?: string[];
   strategy: PickerStrategy;
 }
 
@@ -153,23 +135,69 @@ export function generateTickets(
   options: GenerateOptions
 ): GeneratedTicket[] {
   const cfg = GAME_CONFIGS[game];
-  const statsSummary = computeStatsSummary(game, draws, 50);
+  const enabledMethods =
+    options.enabledMethods && options.enabledMethods.length > 0
+      ? options.enabledMethods
+      : ALL_SIX_METHODS;
+  const model = analyzeSixMethods(game, draws, {
+    windowSize: SIX_METHOD_WINDOW,
+    enabledMethods,
+  });
+
+  const isRandom = options.strategy === 'random';
+
+  const getFrontWeights = (): Map<number, number> => {
+    if (options.strategy === 'random' || model.actualDraws === 0) {
+      return uniformWeights(cfg.frontMin, cfg.frontMax);
+    }
+    const scMap =
+      options.strategy === 'fusion80'
+        ? model.compositeFront
+        : model.frontScores[options.strategy];
+    return scoreMapToWeights(scMap, 2.3);
+  };
+
+  const getBackWeights = (): Map<number, number> => {
+    if (cfg.backMax === 0) return new Map();
+    if (options.strategy === 'random' || model.actualDraws === 0) {
+      return uniformWeights(1, cfg.backMax);
+    }
+    const scMap =
+      options.strategy === 'fusion80'
+        ? model.compositeBack
+        : model.backScores[options.strategy];
+    return scoreMapToWeights(scMap, 2.3);
+  };
+
+  const getPosWeights = (): Array<Map<number, number>> => {
+    if (cfg.category !== 'digits') return [];
+    if (options.strategy === 'random' || model.actualDraws === 0) {
+      return Array.from({ length: cfg.frontPick }, () => uniformWeights(0, 9));
+    }
+    const maps =
+      options.strategy === 'fusion80'
+        ? model.compositePositions
+        : model.positionScores.map((ps) => ps[options.strategy as SixMethodId]);
+    return maps.map((m) => scoreMapToWeights(m, 2.4));
+  };
+
+  const frontWeights = getFrontWeights();
+  const backWeights = getBackWeights();
+  const posWeights = getPosWeights();
 
   // ---------------- DIGITS (FC3D / PL3 / PL5) ----------------
   if (cfg.category === 'digits') {
     const effectiveMode: DigitPlayMode = game === 'pl5' ? 'direct' : options.digitMode ?? 'direct';
     const results: GeneratedTicket[] = [];
     const seenKeys = new Set<string>();
-    const combinedWeights = buildWeights(statsSummary.frontStats, options.strategy);
-    const posWeights = statsSummary.positionStats.map((ps) => buildWeights(ps, options.strategy));
 
     for (let i = 0; i < options.count; i++) {
       let best: GeneratedTicket | null = null;
-      const attempts = options.strategy === 'structured' ? 50 : 12;
+      const attempts = isRandom ? 12 : 42;
 
       for (let a = 0; a < attempts; a++) {
         if (effectiveMode === 'direct') {
-          // Mode 1: Direct N-ball shared box (e.g. 4码直选复式 4^3=64注, 6码直选复式 6^3=216注)
+          // Mode 1: Direct N-ball shared box (e.g. 4码直选复式 4^3=64注)
           if (options.directBoxCount && options.directBoxCount >= 2) {
             const locked = Array.from(new Set(options.lockedFront ?? [])).filter(
               (d) => d >= 0 && d <= 9
@@ -184,27 +212,42 @@ export function generateTickets(
             if (avail.length < need) return [];
             const boxDigits = [
               ...locked.slice(0, target),
-              ...weightedSampleWithoutReplacement(avail, combinedWeights, need),
+              ...weightedSampleWithoutReplacement(avail, frontWeights, need),
             ].sort((x, y) => x - y);
             const positions = Array.from({ length: cfg.frontPick }, () => [...boxDigits]);
             const key = `box:${boxDigits.join(',')}`;
             if (seenKeys.has(key) && a < attempts - 1) continue;
+
             const analysis = analyzeStructure(game, boxDigits, [], draws, {
               digitMode: 'direct',
               positions,
             });
-            best = {
+            const six = scoreCandidateBySixMethods(
+              game,
+              { front: boxDigits, back: [], positions, digitMode: 'direct' },
+              model,
+              options.strategy
+            );
+            const cand: GeneratedTicket = {
               front: positions.map((p) => p[0]),
               back: [],
               positions,
               digitMode: 'direct',
               score: analysis.score,
+              sixMethodScore: six.total,
+              matchedRules: six.matchedTags,
               strategy: options.strategy,
             };
-            break;
+            if (isRandom) {
+              best = cand;
+              break;
+            }
+            if (!best || (cand.sixMethodScore ?? 0) > (best.sixMethodScore ?? 0)) best = cand;
+            if ((cand.sixMethodScore ?? 0) >= 86) break;
+            continue;
           }
 
-          // Mode 2: Standard single or 定位复式 (positionCounts e.g. [1,1,1], [2,2,2], [3,3,3])
+          // Mode 2: Standard single or 定位复式
           const posCounts =
             options.positionCounts && options.positionCounts.length === cfg.frontPick
               ? options.positionCounts
@@ -226,7 +269,7 @@ export function generateTickets(
             if (cands.length < need) return [];
             const picked = [
               ...lockedArr,
-              ...weightedSampleWithoutReplacement(cands, posWeights[p] ?? combinedWeights, need),
+              ...weightedSampleWithoutReplacement(cands, posWeights[p] ?? frontWeights, need),
             ].sort((x, y) => x - y);
             positions.push(picked);
           }
@@ -234,27 +277,40 @@ export function generateTickets(
           const flatFront = positions.map((p) => p[0]);
           const key = positions.map((p) => p.join('')).join('|');
           if (seenKeys.has(key) && a < attempts - 1) continue;
+
           const analysis = analyzeStructure(game, flatFront, [], draws, {
             digitMode: 'direct',
             positions,
           });
+          const six = scoreCandidateBySixMethods(
+            game,
+            { front: flatFront, back: [], positions, digitMode: 'direct' },
+            model,
+            options.strategy
+          );
+          const isMulti = positions.some((p) => p.length > 1);
+          const leopardPenalty =
+            !isRandom && !isMulti && cfg.frontPick === 3 && classifyDigit3Pattern(flatFront) === '豹子'
+              ? 12
+              : 0;
+          const rankScore = Number(Math.max(0, six.total - leopardPenalty).toFixed(1));
+
           const cand: GeneratedTicket = {
             front: flatFront,
             back: [],
             positions,
             digitMode: 'direct',
             score: analysis.score,
+            sixMethodScore: rankScore,
+            matchedRules: six.matchedTags,
             strategy: options.strategy,
           };
-          const isMulti = positions.some((p) => p.length > 1);
-          if (options.strategy !== 'structured' || isMulti) {
+          if (isRandom) {
             best = cand;
             break;
           }
-          if (!best || cand.score > best.score) best = cand;
-          if (cand.score >= 92 && (cfg.frontPick !== 3 || classifyDigit3Pattern(flatFront) !== '豹子')) {
-            break;
-          }
+          if (!best || (cand.sixMethodScore ?? 0) > (best.sixMethodScore ?? 0)) best = cand;
+          if ((cand.sixMethodScore ?? 0) >= 88) break;
         } else {
           // group3 or group6 (复式 or 胆拖)
           const danCount = options.danFrontCount ?? 0;
@@ -277,25 +333,40 @@ export function generateTickets(
             const danFromLock = locked.slice(0, actualDan);
             const needDan = Math.max(0, actualDan - danFromLock.length);
             if (avail.length < needDan + tuoCount) return [];
-            const extraDan = weightedSampleWithoutReplacement(avail, combinedWeights, needDan);
+            const extraDan = weightedSampleWithoutReplacement(avail, frontWeights, needDan);
             const danFront = [...danFromLock, ...extraDan].sort((x, y) => x - y);
             const remAvail = avail.filter((d) => !danFront.includes(d));
-            const tuoFront = weightedSampleWithoutReplacement(remAvail, combinedWeights, tuoCount);
+            const tuoFront = weightedSampleWithoutReplacement(remAvail, frontWeights, tuoCount);
             const key = `${effectiveMode}-dt:${danFront.join(',')}#${tuoFront.join(',')}`;
             if (seenKeys.has(key) && a < attempts - 1) continue;
+
             const analysis = analyzeStructure(game, tuoFront, [], draws, {
               digitMode: effectiveMode,
               danFront,
             });
-            best = {
+            const six = scoreCandidateBySixMethods(
+              game,
+              { front: tuoFront, back: [], danFront, digitMode: effectiveMode },
+              model,
+              options.strategy
+            );
+            const cand: GeneratedTicket = {
               front: tuoFront,
               back: [],
               danFront,
               digitMode: effectiveMode,
               score: analysis.score,
+              sixMethodScore: six.total,
+              matchedRules: six.matchedTags,
               strategy: options.strategy,
             };
-            break;
+            if (isRandom) {
+              best = cand;
+              break;
+            }
+            if (!best || (cand.sixMethodScore ?? 0) > (best.sixMethodScore ?? 0)) best = cand;
+            if ((cand.sixMethodScore ?? 0) >= 85) break;
+            continue;
           }
 
           const pickCount =
@@ -306,21 +377,35 @@ export function generateTickets(
           if (avail.length < need) return [];
           const picked = [
             ...locked.slice(0, pickCount),
-            ...weightedSampleWithoutReplacement(avail, combinedWeights, need),
+            ...weightedSampleWithoutReplacement(avail, frontWeights, need),
           ].sort((x, y) => x - y);
           const key = `${effectiveMode}:${picked.join(',')}`;
           if (seenKeys.has(key) && a < attempts - 1) continue;
+
           const analysis = analyzeStructure(game, picked, [], draws, {
             digitMode: effectiveMode,
           });
-          best = {
+          const six = scoreCandidateBySixMethods(
+            game,
+            { front: picked, back: [], digitMode: effectiveMode },
+            model,
+            options.strategy
+          );
+          const cand: GeneratedTicket = {
             front: picked,
             back: [],
             digitMode: effectiveMode,
             score: analysis.score,
+            sixMethodScore: six.total,
+            matchedRules: six.matchedTags,
             strategy: options.strategy,
           };
-          break;
+          if (isRandom) {
+            best = cand;
+            break;
+          }
+          if (!best || (cand.sixMethodScore ?? 0) > (best.sixMethodScore ?? 0)) best = cand;
+          if ((cand.sixMethodScore ?? 0) >= 86) break;
         }
       }
 
@@ -350,13 +435,13 @@ export function generateTickets(
     for (let n = 1; n <= 80; n++) {
       if (!lockedF.includes(n) && !excludedF.has(n)) availableF.push(n);
     }
-    const frontWeights = buildWeights(statsSummary.frontStats, options.strategy);
+
     const results: GeneratedTicket[] = [];
     const seenKeys = new Set<string>();
 
     for (let i = 0; i < options.count; i++) {
       let best: GeneratedTicket | null = null;
-      const attempts = options.strategy === 'structured' ? 40 : 12;
+      const attempts = isRandom ? 12 : 36;
 
       for (let a = 0; a < attempts; a++) {
         if (danCount > 0 && play >= 2) {
@@ -371,19 +456,34 @@ export function generateTickets(
           const tuoFront = weightedSampleWithoutReplacement(remAvail, frontWeights, tuoCount);
           const key = `dt:${danFront.join(',')}#${tuoFront.join(',')}`;
           if (seenKeys.has(key) && a < attempts - 1) continue;
+
           const analysis = analyzeStructure(game, tuoFront, [], draws, {
             kl8Play: play,
             danFront,
           });
-          best = {
+          const six = scoreCandidateBySixMethods(
+            game,
+            { front: tuoFront, back: [], danFront },
+            model,
+            options.strategy
+          );
+          const cand: GeneratedTicket = {
             front: tuoFront,
             back: [],
             danFront,
             kl8Play: play,
             score: analysis.score,
+            sixMethodScore: six.total,
+            matchedRules: six.matchedTags,
             strategy: options.strategy,
           };
-          break;
+          if (isRandom) {
+            best = cand;
+            break;
+          }
+          if (!best || (cand.sixMethodScore ?? 0) > (best.sixMethodScore ?? 0)) best = cand;
+          if ((cand.sixMethodScore ?? 0) >= 84) break;
+          continue;
         }
 
         const targetCount = Math.max(play, Math.min(16, options.frontCount ?? play));
@@ -397,19 +497,27 @@ export function generateTickets(
         if (seenKeys.has(key) && a < attempts - 1) continue;
 
         const analysis = analyzeStructure(game, picked, [], draws, { kl8Play: play });
+        const six = scoreCandidateBySixMethods(
+          game,
+          { front: picked, back: [] },
+          model,
+          options.strategy
+        );
         const cand: GeneratedTicket = {
           front: picked,
           back: [],
           kl8Play: play,
           score: analysis.score,
+          sixMethodScore: six.total,
+          matchedRules: six.matchedTags,
           strategy: options.strategy,
         };
-        if (options.strategy !== 'structured') {
+        if (isRandom) {
           best = cand;
           break;
         }
-        if (!best || cand.score > best.score) best = cand;
-        if (cand.score >= 92) break;
+        if (!best || (cand.sixMethodScore ?? 0) > (best.sixMethodScore ?? 0)) best = cand;
+        if ((cand.sixMethodScore ?? 0) >= 86) break;
       }
 
       if (best) {
@@ -445,14 +553,12 @@ export function generateTickets(
     if (!lockedB.includes(n) && !excludedB.has(n)) availableB.push(n);
   }
 
-  const frontWeights = buildWeights(statsSummary.frontStats, options.strategy);
-  const backWeights = buildWeights(statsSummary.backStats, options.strategy);
   const results: GeneratedTicket[] = [];
   const seenKeys = new Set<string>();
 
   for (let i = 0; i < options.count; i++) {
     let bestCandidate: GeneratedTicket | null = null;
-    const attempts = options.strategy === 'structured' && danFCount === 0 ? 80 : 12;
+    const attempts = isRandom ? 12 : 48;
 
     for (let a = 0; a < attempts; a++) {
       let danFront: number[] | undefined;
@@ -509,24 +615,35 @@ export function generateTickets(
         danFront,
         danBack,
       });
+      const six = scoreCandidateBySixMethods(
+        game,
+        { front: fPicked, back: bPicked, danFront, danBack },
+        model,
+        options.strategy
+      );
       const candidate: GeneratedTicket = {
         front: fPicked,
         back: bPicked,
         danFront,
         danBack,
         score: analysis.score,
+        sixMethodScore: six.total,
+        matchedRules: six.matchedTags,
         strategy: options.strategy,
       };
 
-      if (options.strategy !== 'structured' || danFCount > 0) {
+      if (isRandom) {
         bestCandidate = candidate;
         break;
       }
 
-      if (!bestCandidate || candidate.score > bestCandidate.score) {
+      if (
+        !bestCandidate ||
+        (candidate.sixMethodScore ?? 0) > (bestCandidate.sixMethodScore ?? 0)
+      ) {
         bestCandidate = candidate;
       }
-      if (candidate.score >= 92 && !analysis.exactHistoryMatch) {
+      if ((candidate.sixMethodScore ?? 0) >= 87 && !analysis.exactHistoryMatch) {
         break;
       }
     }

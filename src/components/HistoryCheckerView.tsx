@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
   Award,
+  BarChart3,
   CheckCircle2,
   History,
   Import,
@@ -14,6 +15,7 @@ import { checkTicketAgainstDraw } from '../lib/math';
 import { formatTicketString, parseTicketLines } from '../lib/picker';
 import type { DigitPlayMode, DrawRecord, GameType, SavedTicket } from '../types/lottery';
 import { Ball } from './Ball';
+import { SixMethodsBacktestPanel } from './SixMethodsBacktestPanel';
 
 export interface CheckerExternalPayload {
   front: number[];
@@ -45,7 +47,7 @@ export function HistoryCheckerView({
   const isKeno = cfg.category === 'keno';
   const isLotto = cfg.category === 'lotto';
 
-  const [mode, setMode] = useState<'single' | 'backtest'>('single');
+  const [mode, setMode] = useState<'single' | 'backtest' | 'sixMethods'>('single');
   const [selectedIssue, setSelectedIssue] = useState<string>(draws[0]?.issue ?? '');
   const [isAdditional, setIsAdditional] = useState<boolean>(false);
   const [digitMode, setDigitMode] = useState<DigitPlayMode>('direct');
@@ -293,90 +295,105 @@ export function HistoryCheckerView({
               }`}
             >
               <History className="h-3.5 w-3.5 text-[#1D5FD6]" />
-              全历史穿越回测（近 200 期）
+              单注穿越回测（近 200 期）
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('sixMethods')}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-2 text-xs font-semibold transition cursor-pointer ${
+                mode === 'sixMethods'
+                  ? 'bg-white text-[#14171F] shadow-xs'
+                  : 'text-[#5A6270] hover:text-[#14171F]'
+              }`}
+            >
+              <BarChart3 className="h-3.5 w-3.5 text-emerald-600" />
+              六法策略回测（近 80 期）
             </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5 text-xs">
-            {/* Play Mode Controls */}
-            {isDigits && game !== 'pl5' && (
-              <label className="flex items-center gap-1.5 text-[#49505E]">
-                <span className="font-medium">玩法：</span>
-                <select
-                  value={effectiveDigitMode}
-                  onChange={(e) => setDigitMode(e.target.value as DigitPlayMode)}
-                  className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-1.5 font-medium text-[#14171F]"
-                >
-                  <option value="direct">直选（¥1,040）</option>
-                  <option value="group3">组选三（¥346）</option>
-                  <option value="group6">组选六（¥173）</option>
-                </select>
-              </label>
-            )}
+          {mode !== 'sixMethods' && (
+            <div className="flex flex-wrap items-center gap-2.5 text-xs">
+              {/* Play Mode Controls */}
+              {isDigits && game !== 'pl5' && (
+                <label className="flex items-center gap-1.5 text-[#49505E]">
+                  <span className="font-medium">玩法：</span>
+                  <select
+                    value={effectiveDigitMode}
+                    onChange={(e) => setDigitMode(e.target.value as DigitPlayMode)}
+                    className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-1.5 font-medium text-[#14171F]"
+                  >
+                    <option value="direct">直选（¥1,040）</option>
+                    <option value="group3">组选三（¥346）</option>
+                    <option value="group6">组选六（¥173）</option>
+                  </select>
+                </label>
+              )}
 
-            {isKeno && (
-              <label className="flex items-center gap-1.5 text-[#49505E]">
-                <span className="font-medium">快乐8玩法：</span>
-                <select
-                  value={kl8Play}
-                  onChange={(e) => setKl8Play(Number(e.target.value))}
-                  className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-1.5 font-num font-semibold text-[#14171F]"
-                >
-                  {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((p) => (
-                    <option key={p} value={p}>
-                      选{p}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            )}
+              {isKeno && (
+                <label className="flex items-center gap-1.5 text-[#49505E]">
+                  <span className="font-medium">快乐8玩法：</span>
+                  <select
+                    value={kl8Play}
+                    onChange={(e) => setKl8Play(Number(e.target.value))}
+                    className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-2.5 py-1.5 font-num font-semibold text-[#14171F]"
+                  >
+                    {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((p) => (
+                      <option key={p} value={p}>
+                        选{p}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
 
-            {mode === 'single' ? (
-              <label className="flex items-center gap-1.5 text-[#49505E]">
-                <span className="font-medium">期号：</span>
-                <select
-                  value={selectedIssue}
-                  onChange={(e) => setSelectedIssue(e.target.value)}
-                  className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-3 py-1.5 font-num font-medium text-[#14171F]"
-                >
-                  {draws.map((d, idx) => (
-                    <option key={d.issue} value={d.issue}>
-                      第 {d.issue} 期 · {d.date}
-                      {idx === 0 ? '（最新）' : ''}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            ) : (
-              <label className="flex items-center gap-1.5 text-[#49505E]">
-                <span className="font-medium">回测期数：</span>
-                <select
-                  value={backtestWindow}
-                  onChange={(e) => setBacktestWindow(Number(e.target.value))}
-                  className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-3 py-1.5 font-num font-medium text-[#14171F]"
-                >
-                  <option value={50}>近 50 期</option>
-                  <option value={100}>近 100 期</option>
-                  <option value={200}>全部 {draws.length} 期</option>
-                </select>
-              </label>
-            )}
+              {mode === 'single' ? (
+                <label className="flex items-center gap-1.5 text-[#49505E]">
+                  <span className="font-medium">期号：</span>
+                  <select
+                    value={selectedIssue}
+                    onChange={(e) => setSelectedIssue(e.target.value)}
+                    className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-3 py-1.5 font-num font-medium text-[#14171F]"
+                  >
+                    {draws.map((d, idx) => (
+                      <option key={d.issue} value={d.issue}>
+                        第 {d.issue} 期 · {d.date}
+                        {idx === 0 ? '（最新）' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : (
+                <label className="flex items-center gap-1.5 text-[#49505E]">
+                  <span className="font-medium">回测期数：</span>
+                  <select
+                    value={backtestWindow}
+                    onChange={(e) => setBacktestWindow(Number(e.target.value))}
+                    className="rounded-xl border border-[#DDDAD0] bg-[#FAF9F6] px-3 py-1.5 font-num font-medium text-[#14171F]"
+                  >
+                    <option value={50}>近 50 期</option>
+                    <option value={100}>近 100 期</option>
+                    <option value={200}>全部 {draws.length} 期</option>
+                  </select>
+                </label>
+              )}
 
-            {game === 'dlt' && (
-              <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2DFD6] bg-[#FAF9F6] px-3 py-1.5 text-xs font-medium text-[#14171F] cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={isAdditional}
-                  onChange={(e) => setIsAdditional(e.target.checked)}
-                  className="accent-[#D92D20]"
-                />
-                追加投注（3元/注）
-              </label>
-            )}
-          </div>
+              {game === 'dlt' && (
+                <label className="inline-flex items-center gap-1.5 rounded-xl border border-[#E2DFD6] bg-[#FAF9F6] px-3 py-1.5 text-xs font-medium text-[#14171F] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={isAdditional}
+                    onChange={(e) => setIsAdditional(e.target.checked)}
+                    className="accent-[#D92D20]"
+                  />
+                  追加投注（3元/注）
+                </label>
+              )}
+            </div>
+          )}
         </div>
 
-        {/* Input box */}
+        {/* Input box (only for single-draw check & single-ticket backtest) */}
+        {mode !== 'sixMethods' && (
         <div className="mt-4 space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <label className="text-xs font-semibold text-[#3B4250]">
@@ -435,7 +452,19 @@ export function HistoryCheckerView({
             className="w-full rounded-xl border border-[#DDDAD0] bg-[#FCFBF9] p-3.5 font-num text-sm text-[#14171F] placeholder:text-[#9CA3AF] focus:border-[#14171F] focus:bg-white focus:outline-none"
           />
         </div>
+        )}
       </section>
+
+      {/* MODE C: 80-Draw Six-Method Rolling Out-of-Sample Backtest */}
+      {mode === 'sixMethods' && (
+        <SixMethodsBacktestPanel
+          game={game}
+          draws={draws}
+          defaultDigitMode={effectiveDigitMode}
+          defaultKl8Play={kl8Play}
+          autoRun
+        />
+      )}
 
       {/* MODE A: Single-Draw Verification */}
       {mode === 'single' && targetDraw && (

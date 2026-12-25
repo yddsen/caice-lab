@@ -75,7 +75,15 @@ export interface SavedTicket {
   isAdditional?: boolean;
 }
 
-export type PickerStrategy = 'random' | 'balanced' | 'hot' | 'cold' | 'structured';
+export type SixMethodId =
+  | 'cycle'
+  | 'distance'
+  | 'transition'
+  | 'median'
+  | 'diff'
+  | 'sizePattern';
+
+export type PickerStrategy = 'fusion80' | SixMethodId | 'random';
 
 export interface GameConfig {
   id: GameType;

@@ -109,9 +109,9 @@ const DIGITS3_PRESETS: MoodPresetDefinition[] = [
     methodTag: '冷热/结构优选',
     build: (game, draws) =>
       collectMany(game, draws, [
-        { strategy: 'random', digitMode: 'group6', frontCount: 3, label: '组选六 · 真随机' },
-        { strategy: 'balanced', digitMode: 'group6', frontCount: 3, label: '组选六 · 冷热均衡' },
-        { strategy: 'structured', digitMode: 'group6', frontCount: 3, label: '组选六 · 形态优选' },
+        { strategy: 'fusion80', digitMode: 'group6', frontCount: 3, label: '组选六 · 六法综合' },
+        { strategy: 'cycle', digitMode: 'group6', frontCount: 3, label: '组选六 · 周期法' },
+        { strategy: 'sizePattern', digitMode: 'group6', frontCount: 3, label: '组选六 · 大小排列' },
       ]),
   },
   {
@@ -125,7 +125,7 @@ const DIGITS3_PRESETS: MoodPresetDefinition[] = [
     build: (game, draws) =>
       collectMany(game, draws, [
         { strategy: 'random', digitMode: 'direct', label: '直选 · 真随机（博¥1,040）' },
-        { strategy: 'structured', digitMode: 'group6', frontCount: 3, label: '组选六 · 均衡体验（¥173）' },
+        { strategy: 'fusion80', digitMode: 'group6', frontCount: 3, label: '组选六 · 六法融合（¥173）' },
       ]),
   },
   {
@@ -138,9 +138,9 @@ const DIGITS3_PRESETS: MoodPresetDefinition[] = [
     methodTag: '冷热/结构优选',
     build: (game, draws) =>
       collectMany(game, draws, [
-        { strategy: 'structured', digitMode: 'direct', label: '直选 · 结构优选（¥1,040）' },
-        { strategy: 'balanced', digitMode: 'group6', frontCount: 3, label: '组选六 · 冷热均衡（¥173）' },
-        { strategy: 'random', digitMode: 'group6', frontCount: 3, label: '组选六 · 真随机（¥173）' },
+        { strategy: 'fusion80', digitMode: 'direct', label: '直选 · 六法综合（¥1,040）' },
+        { strategy: 'transition', digitMode: 'group6', frontCount: 3, label: '组选六 · 状态转移（¥173）' },
+        { strategy: 'diff', digitMode: 'group6', frontCount: 3, label: '组选六 · 数差优选（¥173）' },
       ]),
   },
   {
@@ -153,7 +153,7 @@ const DIGITS3_PRESETS: MoodPresetDefinition[] = [
     methodTag: '灵感自选',
     build: (game, draws) =>
       collectMany(game, draws, [
-        { strategy: 'balanced', digitMode: 'group3', frontCount: 2, label: '组选三复式 · 2码双向（2注）' },
+        { strategy: 'transition', digitMode: 'group3', frontCount: 2, label: '组选三复式 · 状态转移2码（2注）' },
       ]),
   },
 ];
@@ -183,7 +183,7 @@ const PL5_PRESETS: MoodPresetDefinition[] = [
     build: (game, draws) =>
       collectMany(game, draws, [
         { strategy: 'random', digitMode: 'direct', label: '5位直选 · 真随机' },
-        { strategy: 'structured', digitMode: 'direct', label: '5位直选 · 结构优选' },
+        { strategy: 'fusion80', digitMode: 'direct', label: '5位直选 · 六法综合' },
       ]),
   },
   {
@@ -196,11 +196,11 @@ const PL5_PRESETS: MoodPresetDefinition[] = [
     methodTag: '冷热/结构优选',
     build: (game, draws) =>
       collectMany(game, draws, [
-        { strategy: 'random', digitMode: 'direct', label: '5位直选 · 真随机 #1' },
-        { strategy: 'random', digitMode: 'direct', label: '5位直选 · 真随机 #2' },
-        { strategy: 'structured', digitMode: 'direct', label: '5位直选 · 结构优选' },
-        { strategy: 'balanced', digitMode: 'direct', label: '5位直选 · 冷热均衡' },
-        { strategy: 'cold', digitMode: 'direct', label: '5位直选 · 遗漏回补' },
+        { strategy: 'fusion80', digitMode: 'direct', label: '5位直选 · 六法综合' },
+        { strategy: 'cycle', digitMode: 'direct', label: '5位直选 · 周期法' },
+        { strategy: 'distance', digitMode: 'direct', label: '5位直选 · 距离法' },
+        { strategy: 'transition', digitMode: 'direct', label: '5位直选 · 状态转移' },
+        { strategy: 'sizePattern', digitMode: 'direct', label: '5位直选 · 大小排列' },
       ]),
   },
 ];
@@ -216,8 +216,8 @@ const KL8_PRESETS: MoodPresetDefinition[] = [
     methodTag: '真随机机选',
     build: (game, draws) =>
       collectMany(game, draws, [
-        { strategy: 'random', kl8Play: 2, frontCount: 2, label: '快乐8 · 选二（中2得¥19）' },
-        { strategy: 'balanced', kl8Play: 3, frontCount: 3, label: '快乐8 · 选三（中3得¥52）' },
+        { strategy: 'fusion80', kl8Play: 2, frontCount: 2, label: '快乐8 · 选二六法融合（中2得¥19）' },
+        { strategy: 'cycle', kl8Play: 3, frontCount: 3, label: '快乐8 · 选三周期法（中3得¥52）' },
       ]),
   },
   {
@@ -231,7 +231,7 @@ const KL8_PRESETS: MoodPresetDefinition[] = [
     build: (game, draws) =>
       collectMany(game, draws, [
         { strategy: 'random', kl8Play: 5, frontCount: 5, label: '快乐8 · 选五真随机' },
-        { strategy: 'structured', kl8Play: 5, frontCount: 5, label: '快乐8 · 选五四区均衡' },
+        { strategy: 'fusion80', kl8Play: 5, frontCount: 5, label: '快乐8 · 选五六法融合' },
       ]),
   },
   {
@@ -274,7 +274,7 @@ const LOTTO_PRESETS: MoodPresetDefinition[] = [
     build: (game, draws) =>
       collectMany(game, draws, [
         { strategy: 'random', label: '标准单式 · 真随机机选' },
-        { strategy: 'structured', label: '标准单式 · 结构优选' },
+        { strategy: 'fusion80', label: '标准单式 · 六法综合融合' },
       ]),
   },
   {
@@ -289,10 +289,10 @@ const LOTTO_PRESETS: MoodPresetDefinition[] = [
       const cfg = GAME_CONFIGS[game];
       return collectMany(game, draws, [
         {
-          strategy: 'structured',
+          strategy: 'fusion80',
           frontCount: cfg.frontPick + 1,
           backCount: cfg.backPick,
-          label: `轻复式 ${cfg.frontPick + 1}+${cfg.backPick} · 结构优选`,
+          label: `轻复式 ${cfg.frontPick + 1}+${cfg.backPick} · 六法综合`,
         },
       ]);
     },

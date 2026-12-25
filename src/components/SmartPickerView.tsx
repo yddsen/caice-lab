@@ -41,14 +41,21 @@ import {
   type GeneratedTicket,
   type GenerateOptions,
 } from '../lib/picker';
+import {
+  ALL_SIX_METHODS,
+  analyzeSixMethods,
+  SIX_METHOD_WINDOW,
+} from '../lib/sixMethods';
 import { computeStatsSummary } from '../lib/stats';
 import type {
   DigitPlayMode,
   DrawRecord,
   GameType,
   PickerStrategy,
+  SixMethodId,
 } from '../types/lottery';
 import { Ball } from './Ball';
+import { SixMethodsBacktestPanel } from './SixMethodsBacktestPanel';
 
 export interface TicketSaveInput {
   front: number[];
@@ -95,7 +102,7 @@ interface SmartPickerViewProps {
 }
 
 type BoardMode = 'pick' | 'lock' | 'exclude';
-type BallBadgeMode = 'omission' | 'freq' | 'none';
+type BallBadgeMode = 'sixScore' | 'omission' | 'freq' | 'none';
 type BetStyle = 'normal' | 'dantuo';
 type DirectGenSubMode = 'positional' | 'box';
 
@@ -191,7 +198,7 @@ export function SmartPickerView({
   const [digitMode, setDigitMode] = useState<DigitPlayMode>('direct');
   const [betStyle, setBetStyle] = useState<BetStyle>('normal');
   const [boardMode, setBoardMode] = useState<BoardMode>('pick');
-  const [badgeMode, setBadgeMode] = useState<BallBadgeMode>('omission');
+  const [badgeMode, setBadgeMode] = useState<BallBadgeMode>('sixScore');
   const [kl8Play, setKl8Play] = useState<number>(5);
 
   // Manual board selections (in dantuo mode, selected* = 拖码, dan* = 胆码)
@@ -233,7 +240,8 @@ export function SmartPickerView({
   const [customDanBackCount, setCustomDanBackCount] = useState<number>(0);
   const [customTuoBackCount, setCustomTuoBackCount] = useState<number>(2);
 
-  const [strategy, setStrategy] = useState<PickerStrategy>('structured');
+  const [strategy, setStrategy] = useState<PickerStrategy>('fusion80');
+  const [enabledMethods, setEnabledMethods] = useState<SixMethodId[]>(ALL_SIX_METHODS);
   const [batchCount, setBatchCount] = useState<number>(5);
   const [generated, setGenerated] = useState<GeneratedTicket[]>([]);
   const [expandedBoard, setExpandedBoard] = useState<{
@@ -365,19 +373,49 @@ export function SmartPickerView({
     kl8Play,
   ]);
 
-  const stats50 = useMemo(() => computeStatsSummary(game, draws, 50), [game, draws]);
+  const stats80 = useMemo(
+    () => computeStatsSummary(game, draws, SIX_METHOD_WINDOW),
+    [game, draws]
+  );
+  const sixModel = useMemo(
+    () => analyzeSixMethods(game, draws, { windowSize: SIX_METHOD_WINDOW, enabledMethods }),
+    [game, draws, enabledMethods]
+  );
+  const activeFrontScoreMap = useMemo(() => {
+    if (strategy === 'fusion80' || strategy === 'random') return sixModel.compositeFront;
+    return sixModel.frontScores[strategy];
+  }, [sixModel, strategy]);
+  const activeBackScoreMap = useMemo(() => {
+    if (strategy === 'fusion80' || strategy === 'random') return sixModel.compositeBack;
+    return sixModel.backScores[strategy];
+  }, [sixModel, strategy]);
+  const activePosScoreMaps = useMemo(() => {
+    if (strategy === 'fusion80' || strategy === 'random') return sixModel.compositePositions;
+    return sixModel.positionScores.map((ps) => ps[strategy]);
+  }, [sixModel, strategy]);
+
   const frontStatMap = useMemo(
-    () => new Map(stats50.frontStats.map((s) => [s.num, s])),
-    [stats50]
+    () => new Map(stats80.frontStats.map((s) => [s.num, s])),
+    [stats80]
   );
   const backStatMap = useMemo(
-    () => new Map(stats50.backStats.map((s) => [s.num, s])),
-    [stats50]
+    () => new Map(stats80.backStats.map((s) => [s.num, s])),
+    [stats80]
   );
   const posStatMaps = useMemo(
-    () => stats50.positionStats.map((ps) => new Map(ps.map((s) => [s.num, s]))),
-    [stats50]
+    () => stats80.positionStats.map((ps) => new Map(ps.map((s) => [s.num, s]))),
+    [stats80]
   );
+
+  const toggleFusionMethod = (methodId: SixMethodId) => {
+    setEnabledMethods((prev) => {
+      if (prev.includes(methodId)) {
+        if (prev.length <= 1) return prev; // Keep at least 1 method enabled
+        return prev.filter((m) => m !== methodId);
+      }
+      return [...prev, methodId];
+    });
+  };
 
   const activeDanF = isDanTuo ? danFront : [];
   const activeDanB = isDanTuo && game === 'dlt' ? danBack : [];
@@ -608,6 +646,7 @@ export function SmartPickerView({
     const base: GenerateOptions = {
       strategy,
       count,
+      enabledMethods,
       lockedFront: isDanTuo ? danFront : lockedFront,
       excludedFront,
       lockedBack: isDanTuo ? danBack : lockedBack,
@@ -1016,8 +1055,9 @@ export function SmartPickerView({
                 className="rounded-xl border border-[#E2DFD6] bg-[#FAF9F6] px-2.5 py-1.5 text-xs text-[#454C59] focus:outline-none focus:border-[#14171F]"
                 aria-label="角标指标"
               >
+                <option value="sixScore">角标：80期六法评分</option>
                 <option value="omission">角标：当前遗漏</option>
-                <option value="freq">角标：近50期频次</option>
+                <option value="freq">角标：近80期频次</option>
                 <option value="none">角标：隐藏</option>
               </select>
             </div>
@@ -1209,6 +1249,7 @@ export function SmartPickerView({
                         const isLk = locked === d;
                         const isEx = excluded.includes(d);
                         const stat = statMap?.get(d);
+                        const sixSc = activePosScoreMaps[posIdx]?.get(d);
                         return (
                           <div key={d} className="flex flex-col items-center gap-1">
                             <Ball
@@ -1222,23 +1263,27 @@ export function SmartPickerView({
                               onClick={() => togglePositionDigit(posIdx, d)}
                               title={
                                 stat
-                                  ? `${posLabel} ${d} · 近50期出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
+                                  ? `${posLabel} ${d} · 近80期六法评分 ${sixSc ?? '--'} · 出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
                                   : undefined
                               }
                             />
                             {badgeMode !== 'none' && stat && (
                               <span
                                 className={`font-num text-[10px] leading-none ${
-                                  badgeMode === 'omission' && stat.currentOmission >= 15
-                                    ? 'text-[#D92D20] font-semibold'
-                                    : badgeMode === 'freq' && stat.heat === 'hot'
+                                  badgeMode === 'sixScore' && (sixSc ?? 0) >= 72
+                                    ? 'text-[#D92D20] font-bold'
+                                    : badgeMode === 'omission' && stat.currentOmission >= 15
                                       ? 'text-[#D92D20] font-semibold'
-                                      : 'text-[#8C93A1]'
+                                      : badgeMode === 'freq' && stat.heat === 'hot'
+                                        ? 'text-[#D92D20] font-semibold'
+                                        : 'text-[#8C93A1]'
                                 }`}
                               >
-                                {badgeMode === 'omission'
-                                  ? `${stat.currentOmission}期`
-                                  : `${stat.count}次`}
+                                {badgeMode === 'sixScore'
+                                  ? `${Math.round(sixSc ?? 50)}分`
+                                  : badgeMode === 'omission'
+                                    ? `${stat.currentOmission}期`
+                                    : `${stat.count}次`}
                               </span>
                             )}
                           </div>
@@ -1281,6 +1326,7 @@ export function SmartPickerView({
                   const isSel = selectedFront.includes(d);
                   const isEx = excludedFront.includes(d);
                   const stat = frontStatMap.get(d);
+                  const sixSc = activeFrontScoreMap.get(d);
                   return (
                     <div key={d} className="flex flex-col items-center gap-1">
                       <Ball
@@ -1294,15 +1340,23 @@ export function SmartPickerView({
                         onClick={() => toggleFront(d)}
                         title={
                           stat
-                            ? `数字 ${d} · 近50期总出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
+                            ? `数字 ${d} · 近80期六法评分 ${sixSc ?? '--'} · 总出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
                             : undefined
                         }
                       />
                       {badgeMode !== 'none' && stat && (
-                        <span className="font-num text-[10px] text-[#8C93A1]">
-                          {badgeMode === 'omission'
-                            ? `${stat.currentOmission}期`
-                            : `${stat.count}次`}
+                        <span
+                          className={`font-num text-[10px] ${
+                            badgeMode === 'sixScore' && (sixSc ?? 0) >= 72
+                              ? 'text-[#D92D20] font-bold'
+                              : 'text-[#8C93A1]'
+                          }`}
+                        >
+                          {badgeMode === 'sixScore'
+                            ? `${Math.round(sixSc ?? 50)}分`
+                            : badgeMode === 'omission'
+                              ? `${stat.currentOmission}期`
+                              : `${stat.count}次`}
                         </span>
                       )}
                     </div>
@@ -1360,6 +1414,7 @@ export function SmartPickerView({
                           const isSel = selectedFront.includes(num);
                           const isEx = excludedFront.includes(num);
                           const stat = frontStatMap.get(num);
+                          const sixSc = activeFrontScoreMap.get(num);
                           return (
                             <div key={num} className="flex flex-col items-center gap-0.5">
                               <Ball
@@ -1372,23 +1427,27 @@ export function SmartPickerView({
                                 onClick={() => toggleFront(num)}
                                 title={
                                   stat
-                                    ? `号码 ${pad2(num)} · 近50期出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
+                                    ? `号码 ${pad2(num)} · 近80期六法评分 ${sixSc ?? '--'} · 出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
                                     : undefined
                                 }
                               />
                               {badgeMode !== 'none' && stat && (
                                 <span
                                   className={`font-num text-[9px] leading-none ${
-                                    badgeMode === 'omission' && stat.currentOmission >= 8
-                                      ? 'text-[#D92D20] font-semibold'
-                                      : badgeMode === 'freq' && stat.heat === 'hot'
+                                    badgeMode === 'sixScore' && (sixSc ?? 0) >= 72
+                                      ? 'text-[#D92D20] font-bold'
+                                      : badgeMode === 'omission' && stat.currentOmission >= 8
                                         ? 'text-[#D92D20] font-semibold'
-                                        : 'text-[#979EAB]'
+                                        : badgeMode === 'freq' && stat.heat === 'hot'
+                                          ? 'text-[#D92D20] font-semibold'
+                                          : 'text-[#979EAB]'
                                   }`}
                                 >
-                                  {badgeMode === 'omission'
-                                    ? `${stat.currentOmission}`
-                                    : `${stat.count}`}
+                                  {badgeMode === 'sixScore'
+                                    ? `${Math.round(sixSc ?? 50)}`
+                                    : badgeMode === 'omission'
+                                      ? `${stat.currentOmission}`
+                                      : `${stat.count}`}
                                 </span>
                               )}
                             </div>
@@ -1432,6 +1491,7 @@ export function SmartPickerView({
                     const isSelected = selectedFront.includes(num);
                     const isExcluded = excludedFront.includes(num);
                     const stat = frontStatMap.get(num);
+                    const sixSc = activeFrontScoreMap.get(num);
                     return (
                       <div key={num} className="flex flex-col items-center gap-1">
                         <Ball
@@ -1444,23 +1504,27 @@ export function SmartPickerView({
                           onClick={() => toggleFront(num)}
                           title={
                             stat
-                              ? `${cfg.frontLabel} ${pad2(num)} · 近50期出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
+                              ? `${cfg.frontLabel} ${pad2(num)} · 近80期六法评分 ${sixSc ?? '--'} · 出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
                               : undefined
                           }
                         />
                         {badgeMode !== 'none' && stat && (
                           <span
                             className={`font-num text-[10px] leading-none ${
-                              badgeMode === 'omission' && stat.currentOmission >= 12
-                                ? 'text-[#D92D20] font-semibold'
-                                : badgeMode === 'freq' && stat.heat === 'hot'
+                              badgeMode === 'sixScore' && (sixSc ?? 0) >= 72
+                                ? 'text-[#D92D20] font-bold'
+                                : badgeMode === 'omission' && stat.currentOmission >= 12
                                   ? 'text-[#D92D20] font-semibold'
-                                  : 'text-[#8C93A1]'
+                                  : badgeMode === 'freq' && stat.heat === 'hot'
+                                    ? 'text-[#D92D20] font-semibold'
+                                    : 'text-[#8C93A1]'
                             }`}
                           >
-                            {badgeMode === 'omission'
-                              ? `${stat.currentOmission}期`
-                              : `${stat.count}次`}
+                            {badgeMode === 'sixScore'
+                              ? `${Math.round(sixSc ?? 50)}分`
+                              : badgeMode === 'omission'
+                                ? `${stat.currentOmission}期`
+                                : `${stat.count}次`}
                           </span>
                         )}
                       </div>
@@ -1502,6 +1566,7 @@ export function SmartPickerView({
                     const isSelected = selectedBack.includes(num);
                     const isExcluded = excludedBack.includes(num);
                     const stat = backStatMap.get(num);
+                    const sixSc = activeBackScoreMap.get(num);
                     return (
                       <div key={num} className="flex flex-col items-center gap-1">
                         <Ball
@@ -1514,23 +1579,27 @@ export function SmartPickerView({
                           onClick={() => toggleBack(num)}
                           title={
                             stat
-                              ? `${cfg.backLabel} ${pad2(num)} · 近50期出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
+                              ? `${cfg.backLabel} ${pad2(num)} · 近80期六法评分 ${sixSc ?? '--'} · 出现 ${stat.count} 次 · 当前遗漏 ${stat.currentOmission} 期`
                               : undefined
                           }
                         />
                         {badgeMode !== 'none' && stat && (
                           <span
                             className={`font-num text-[10px] leading-none ${
-                              badgeMode === 'omission' && stat.currentOmission >= 15
-                                ? 'text-[#1D5FD6] font-semibold'
-                                : badgeMode === 'freq' && stat.heat === 'hot'
+                              badgeMode === 'sixScore' && (sixSc ?? 0) >= 72
+                                ? 'text-[#1D5FD6] font-bold'
+                                : badgeMode === 'omission' && stat.currentOmission >= 15
                                   ? 'text-[#1D5FD6] font-semibold'
-                                  : 'text-[#8C93A1]'
+                                  : badgeMode === 'freq' && stat.heat === 'hot'
+                                    ? 'text-[#1D5FD6] font-semibold'
+                                    : 'text-[#8C93A1]'
                             }`}
                           >
-                            {badgeMode === 'omission'
-                              ? `${stat.currentOmission}期`
-                              : `${stat.count}次`}
+                            {badgeMode === 'sixScore'
+                              ? `${Math.round(sixSc ?? 50)}分`
+                              : badgeMode === 'omission'
+                                ? `${stat.currentOmission}期`
+                                : `${stat.count}次`}
                           </span>
                         )}
                       </div>
@@ -1973,7 +2042,7 @@ export function SmartPickerView({
             <div className="flex items-center gap-2">
               <Wand2 className="h-4 w-4 text-[#D92D20]" />
               <h2 className="text-base font-bold text-[#14171F]">
-                自定义参数智能生成（自己定几个胆、几个拖、复式几码、组三/组六/定位，选好再生成）
+                近 80 期 · 六法底层规律选号引擎（支持自定义胆拖 / 复式 / 定位 / 组三组六）
               </h2>
             </div>
             <span className="rounded-full bg-[#FEF3F2] border border-[#FECDCA] px-3 py-1 font-num text-xs font-bold text-[#B42318]">
@@ -2223,32 +2292,118 @@ export function SmartPickerView({
           </div>
         </div>
 
-        {/* Strategy Cards */}
-        <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5">
-          {PICKER_STRATEGIES.map((s) => {
-            const active = strategy === s.id;
-            return (
-              <button
-                key={s.id}
-                type="button"
-                onClick={() => setStrategy(s.id)}
-                className={`rounded-xl border p-3 text-left transition cursor-pointer ${
-                  active
-                    ? 'border-[#14171F] bg-[#14171F] text-white shadow-xs'
-                    : 'border-[#E6E4DD] bg-[#FAF9F6] text-[#14171F] hover:border-[#B6B2A6]'
-                }`}
-              >
-                <div className="text-xs font-bold">{s.name}</div>
-                <div
-                  className={`mt-1 text-[11px] leading-snug ${
-                    active ? 'text-[#C9CFD9]' : 'text-[#6E7685]'
+        {/* 6-Method Live 80-Draw Pattern Insights */}
+        {sixModel.insights.length > 0 && (
+          <div className="mt-4 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-xs font-bold text-[#14171F]">
+                <Sparkles className="h-3.5 w-3.5 text-[#D92D20]" />
+                近 {sixModel.actualDraws} 期实时提取规律（周期 · 距离 · 状态转移 · 中间数值 · 数差 · 大小排列）
+              </div>
+              {strategy === 'fusion80' && (
+                <span className="text-[11px] text-[#666E7D]">
+                  已启用 <strong className="font-num text-[#D92D20]">{enabledMethods.length}/6</strong> 项方法参与融合（点击卡片右上角可自由开关）
+                </span>
+              )}
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {sixModel.insights.map((ins) => {
+                const isIncluded = enabledMethods.includes(ins.id);
+                const isSoloActive = strategy === ins.id;
+                return (
+                  <div
+                    key={ins.id}
+                    className={`rounded-xl border p-3 transition ${
+                      isSoloActive
+                        ? 'border-[#D92D20] bg-[#FEF3F2]/60 shadow-2xs'
+                        : strategy === 'fusion80' && isIncluded
+                          ? 'border-[#DFDDD4] bg-[#FCFBF8]'
+                          : 'border-[#ECEAE3] bg-[#FAF9F6] opacity-70'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setStrategy(ins.id)}
+                        className="text-xs font-bold text-[#14171F] hover:text-[#D92D20] cursor-pointer text-left"
+                        title={`点击切换为单用「${ins.name}」选号`}
+                      >
+                        {ins.name}
+                      </button>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="rounded bg-white border border-[#E6E4DD] px-1.5 py-0.5 text-[10px] font-medium text-[#5A6270]">
+                          {ins.confidenceTag}
+                        </span>
+                        {strategy === 'fusion80' && (
+                          <label className="inline-flex items-center gap-1 text-[10px] font-semibold text-[#454C59] cursor-pointer select-none">
+                            <input
+                              type="checkbox"
+                              checked={isIncluded}
+                              onChange={() => toggleFusionMethod(ins.id)}
+                              className="accent-[#D92D20] h-3.5 w-3.5 cursor-pointer"
+                            />
+                            融合
+                          </label>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-1.5 text-xs font-semibold text-[#14171F] leading-snug">
+                      {ins.headline}
+                    </div>
+                    <div className="mt-1 font-num text-[11px] font-semibold text-[#B42318]">
+                      {ins.topFocusText}
+                    </div>
+                    <p className="mt-1 text-[10px] text-[#6E7685] leading-relaxed">
+                      {ins.detail}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
+
+        {/* Strategy Cards (Fusion + 6 Methods + Random Baseline) */}
+        <div className="mt-4 space-y-2">
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            {PICKER_STRATEGIES.map((s) => {
+              const active = strategy === s.id;
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setStrategy(s.id)}
+                  className={`rounded-xl border p-2.5 text-left transition cursor-pointer ${
+                    active
+                      ? s.id === 'fusion80'
+                        ? 'border-[#D92D20] bg-[#D92D20] text-white shadow-xs'
+                        : 'border-[#14171F] bg-[#14171F] text-white shadow-xs'
+                      : 'border-[#E6E4DD] bg-[#FAF9F6] text-[#14171F] hover:border-[#B6B2A6]'
                   }`}
                 >
-                  {s.tagline}
-                </div>
-              </button>
-            );
-          })}
+                  <div className="text-xs font-bold">{s.name}</div>
+                  <div
+                    className={`mt-0.5 text-[10px] leading-snug ${
+                      active
+                        ? s.id === 'fusion80'
+                          ? 'text-red-100'
+                          : 'text-[#C9CFD9]'
+                        : 'text-[#6E7685]'
+                    }`}
+                  >
+                    {s.tagline}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          <p className="text-[11px] text-[#646C7B] bg-[#FAF9F6] border border-[#EFECE5] rounded-lg px-3 py-2">
+            <strong className="text-[#14171F]">当前底层逻辑（{activeStrategyMeta.name}）：</strong>
+            {activeStrategyMeta.description}
+          </p>
         </div>
 
         {/* Generated Results */}
@@ -2394,6 +2549,19 @@ export function SmartPickerView({
                             {a.betCount}注 · {formatCurrency(a.cost)}
                           </span>
                           <span className="rounded bg-[#F4F3EE] px-1.5 py-0.5">和 {a.sum}</span>
+                          {item.sixMethodScore !== undefined && (
+                            <span className="rounded bg-emerald-50 border border-emerald-200 text-emerald-800 px-1.5 py-0.5 font-bold">
+                              规律 {item.sixMethodScore}分
+                            </span>
+                          )}
+                          {(item.matchedRules ?? []).map((tag) => (
+                            <span
+                              key={tag}
+                              className="rounded bg-[#EFF4FF] text-[#1849A9] px-1.5 py-0.5 text-[10px] font-medium"
+                            >
+                              {tag}
+                            </span>
+                          ))}
                         </div>
                       </div>
 
@@ -2517,6 +2685,24 @@ export function SmartPickerView({
           </div>
         )}
       </section>
+
+      {/* Rolling 80-Draw Six-Method Walk-Forward Backtest Verification */}
+      <SixMethodsBacktestPanel
+        game={game}
+        draws={draws}
+        enabledFusionMethods={enabledMethods}
+        defaultDigitMode={effectiveDigitMode}
+        defaultKl8Play={kl8Play}
+        onApplyStrategy={(nextStrategy) => {
+          setStrategy(nextStrategy);
+          setGenerated(
+            generateTickets(game, draws, {
+              ...buildCustomGenerateOptions(batchCount),
+              strategy: nextStrategy,
+            })
+          );
+        }}
+      />
     </div>
   );
 }
